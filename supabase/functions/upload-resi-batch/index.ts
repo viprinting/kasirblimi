@@ -7,6 +7,7 @@ const corsHeaders = {
 };
 
 const VALID_PLATFORMS = new Set(["SHOPEE", "TIKTOK", "TOKOPEDIA", "LAZADA", "OTHER"]);
+const PENDING_STATUS = "PENDING_REVIEW";
 
 const RESI_SCHEMA = {
   type: "OBJECT",
@@ -40,6 +41,27 @@ const RESI_SCHEMA = {
   required: ["platform", "no_pesanan", "no_resi", "pengirim_nama", "items"],
 };
 
+class GeminiRateLimitError extends Error {
+  retryAfterSec: number;
+  isDailyQuota: boolean;
+  constructor(message: string, retryAfterSec = 15, isDailyQuota = false) {
+    super(message);
+    this.name = "GeminiRateLimitError";
+    this.retryAfterSec = retryAfterSec;
+    this.isDailyQuota = isDailyQuota;
+  }
+}
+
+interface ParsedItem {
+  nama_produk: string;
+  name: string;
+  variasi: string;
+  variant: string;
+  sku: string;
+  qty: number;
+  quantity: number;
+}
+
 function jsonRes(body: Record<string, unknown>, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -57,6 +79,14 @@ function normCode(raw: unknown): string {
 
 function normText(raw: unknown): string {
   return String(raw ?? "").replace(/\s+/g, " ").trim();
+}
+
+function normKey(raw: unknown): string {
+  return normText(raw).toLowerCase();
+}
+
+function normCompact(raw: unknown): string {
+  return String(raw ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "");
 }
 
 function normPlatform(raw: unknown): string {
@@ -90,15 +120,7 @@ function sanitizeParsed(raw: Record<string, unknown>, qrHint: string, sha256: st
         quantity: qty,
       };
     })
-    .filter(Boolean) as Array<{
-    nama_produk: string;
-    name: string;
-    variasi: string;
-    variant: string;
-    sku: string;
-    qty: number;
-    quantity: number;
-  }>;
+    .filter(Boolean) as ParsedItem[];
 
   const platform = normPlatform(raw.platform);
   const noResi = normCode(raw.no_resi) || normCode(qrHint);
@@ -119,6 +141,30 @@ function sanitizeParsed(raw: Record<string, unknown>, qrHint: string, sha256: st
     catatan: normText(raw.catatan),
     items,
   };
+}
+
+function parseRetryAfterSec(resp: Response, msg: string, payload: unknown): number {
+  const hdr = resp.headers.get("retry-after");
+  if (hdr) {
+    const n = Number(hdr);
+    if (Number.isFinite(n) && n > 0) return Math.min(65, Math.max(5, Math.ceil(n)));
+  }
+  const mMsg = msg.match(/retry\s+in\s+([\d.]+)\s*s/i);
+  if (mMsg) {
+    const n = Number(mMsg[1]);
+    if (Number.isFinite(n) && n > 0) return Math.min(65, Math.max(5, Math.ceil(n)));
+  }
+  try {
+    const rawStr = JSON.stringify(payload ?? {});
+    const mDelay = rawStr.match(/"retryDelay"\s*:\s*"([\d.]+)s"/i);
+    if (mDelay) {
+      const n = Number(mDelay[1]);
+      if (Number.isFinite(n) && n > 0) return Math.min(65, Math.max(5, Math.ceil(n)));
+    }
+  } catch {
+    // abaikan
+  }
+  return 15;
 }
 
 async function callGeminiVision(params: {
@@ -177,6 +223,11 @@ async function callGeminiVision(params: {
   const payload = await resp.json().catch(() => null);
   if (!resp.ok) {
     const msg = payload?.error?.message || `Gemini API HTTP ${resp.status}`;
+    if (resp.status === 429) {
+      const retrySec = parseRetryAfterSec(resp, msg, payload);
+      const isDaily = /per\s*day|daily|limit:\s*0\b/i.test(msg);
+      throw new GeminiRateLimitError(msg, retrySec, isDaily);
+    }
     throw new Error(msg);
   }
 
@@ -234,36 +285,207 @@ async function findExistingResi(
 
 async function matchPartnerAccountId(
   supabase: ReturnType<typeof createClient>,
+  platform: string,
   senderName: string,
 ): Promise<number | null> {
-  const target = senderName.trim().toLowerCase();
-  if (target.length < 3) return null;
+  const targetKey = normKey(senderName);
+  const targetCompact = normCompact(senderName);
+  if (targetCompact.length < 2) return null;
 
   try {
     const { data, error } = await supabase
       .from("partner_ecommerce_accounts")
-      .select("*")
+      .select("id, platform, sender_name_key, shop_label, is_active")
+      .eq("is_active", true)
       .limit(200);
     if (error || !Array.isArray(data) || !data.length) return null;
 
-    const getLabels = (row: Record<string, unknown>) =>
-      [row.nama_akun, row.account_name, row.shop_name, row.nama_toko, row.sender_name, row.name, row.label]
-        .map((v) => String(v ?? "").trim().toLowerCase())
-        .filter((v) => v.length >= 3);
+    const pickFrom = (rows: typeof data) => {
+      const getLabels = (row: (typeof data)[number]) =>
+        [row.sender_name_key, row.shop_label]
+          .map((v) => ({ key: normKey(v), compact: normCompact(v) }))
+          .filter((x) => x.compact.length >= 2);
 
-    const exact = data.filter((row) =>
-      getLabels(row as Record<string, unknown>).some((lbl) => lbl === target)
-    );
-    if (exact.length === 1 && exact[0]?.id != null) return Number(exact[0].id) || null;
+      const exact = rows.filter((row) =>
+        getLabels(row).some((lbl) => lbl.key === targetKey || lbl.compact === targetCompact)
+      );
+      if (exact.length === 1 && exact[0]?.id != null) return Number(exact[0].id) || null;
 
-    const partial = data.filter((row) =>
-      getLabels(row as Record<string, unknown>).some((lbl) => target.includes(lbl) || lbl.includes(target))
+      if (targetCompact.length >= 4) {
+        const partial = rows.filter((row) =>
+          getLabels(row).some((lbl) =>
+            lbl.compact.length >= 4 &&
+            (targetCompact.includes(lbl.compact) || lbl.compact.includes(targetCompact))
+          )
+        );
+        if (partial.length === 1 && partial[0]?.id != null) return Number(partial[0].id) || null;
+      }
+      return null;
+    };
+
+    const samePlatform = data.filter(
+      (r) => String(r.platform ?? "").toUpperCase() === platform.toUpperCase()
     );
-    if (partial.length === 1 && partial[0]?.id != null) return Number(partial[0].id) || null;
+    const matchedSame = samePlatform.length ? pickFrom(samePlatform) : null;
+    if (matchedSame) return matchedSame;
+
+    return pickFrom(data);
   } catch {
-    // Opsional: abaikan jika tabel partner_ecommerce_accounts belum ada / berbeda skema
+    return null;
   }
-  return null;
+}
+
+async function buildResiItemRows(
+  supabase: ReturnType<typeof createClient>,
+  resiLogId: number,
+  platform: string,
+  partnerAccountId: number | null,
+  items: ParsedItem[],
+) {
+  if (!items.length) return { rows: [] as Array<Record<string, unknown>>, matchedAliasCount: 0 };
+
+  const uniqueKeys = [...new Set(items.map((it) => normKey(it.nama_produk)).filter(Boolean))];
+  let aliasRows: Array<Record<string, unknown>> = [];
+  if (uniqueKeys.length) {
+    try {
+      const { data } = await supabase
+        .from("partner_product_aliases")
+        .select("id, platform, partner_account_id, alias_key, alias_variant, stock_ref, qty_multiplier, harga_tagih, is_active")
+        .eq("is_active", true)
+        .ilike("platform", platform)
+        .in("alias_key", uniqueKeys);
+      if (Array.isArray(data)) aliasRows = data as Array<Record<string, unknown>>;
+    } catch {
+      aliasRows = [];
+    }
+  }
+
+  const pickBestAlias = (it: ParsedItem) => {
+    const itemKey = normKey(it.nama_produk);
+    const itemVar = normKey(it.variasi);
+    const candidates = aliasRows.filter((al) => {
+      if (normKey(al.alias_key) !== itemKey) return false;
+      const alAcc = al.partner_account_id == null ? null : Number(al.partner_account_id);
+      if (alAcc !== null && (partnerAccountId === null || alAcc !== partnerAccountId)) return false;
+      const alVar = normKey(al.alias_variant);
+      return alVar === itemVar || alVar === "";
+    });
+    if (!candidates.length) return null;
+
+    candidates.sort((a, b) => {
+      const score = (al: Record<string, unknown>) => {
+        const alAcc = al.partner_account_id == null ? null : Number(al.partner_account_id);
+        const alVar = normKey(al.alias_variant);
+        let sc = 0;
+        if (partnerAccountId !== null && alAcc === partnerAccountId) sc += 2;
+        if (itemVar !== "" && alVar === itemVar) sc += 1;
+        return sc;
+      };
+      const diff = score(b) - score(a);
+      if (diff !== 0) return diff;
+      return Number(b.id || 0) - Number(a.id || 0);
+    });
+    return candidates[0];
+  };
+
+  const matched = items.map((it) => ({ it, alias: pickBestAlias(it) }));
+  const uniqueRefs = [
+    ...new Set(
+      matched
+        .map((m) => normText(m.alias?.stock_ref ?? ""))
+        .filter(Boolean)
+    ),
+  ];
+
+  const stockByName = new Map<string, Record<string, unknown>>();
+  const stockById = new Map<string, Record<string, unknown>>();
+
+  if (uniqueRefs.length) {
+    try {
+      const { data: byName } = await supabase
+        .from("stok")
+        .select("*")
+        .in("nama_barang", uniqueRefs);
+      if (Array.isArray(byName)) {
+        for (const st of byName as Array<Record<string, unknown>>) {
+          stockByName.set(normText(st.nama_barang).toUpperCase(), st);
+          if (st.id != null) stockById.set(String(st.id), st);
+        }
+      }
+    } catch {
+      // abaikan jika lookup nama gagal
+    }
+
+    const numRefs = uniqueRefs.filter((r) => /^\d+$/.test(r)).map((r) => Number(r));
+    if (numRefs.length) {
+      try {
+        const { data: byId } = await supabase
+          .from("stok")
+          .select("*")
+          .in("id", numRefs);
+        if (Array.isArray(byId)) {
+          for (const st of byId as Array<Record<string, unknown>>) {
+            stockByName.set(normText(st.nama_barang).toUpperCase(), st);
+            if (st.id != null) stockById.set(String(st.id), st);
+          }
+        }
+      } catch {
+        // abaikan jika lookup id gagal
+      }
+    }
+  }
+
+  let matchedAliasCount = 0;
+  const rows = matched.map(({ it, alias }) => {
+    const rawQty = Math.max(1, Math.round(Number(it.qty) || 1));
+    if (!alias) {
+      return {
+        resi_log_id: resiLogId,
+        raw_product_name: it.nama_produk,
+        raw_variant: it.variasi || "",
+        raw_qty: rawQty,
+        stock_ref: null,
+        stock_name_snapshot: null,
+        qty_multiplier: 1,
+        billed_qty: 0,
+        unit_price: 0,
+        unit_hpp_snapshot: 0,
+        subtotal: 0,
+        alias_id: null,
+      };
+    }
+
+    matchedAliasCount += 1;
+    const stockRef = normText(alias.stock_ref) || null;
+    const stockRow = stockRef
+      ? (stockByName.get(stockRef.toUpperCase()) || stockById.get(stockRef) || null)
+      : null;
+    const multNum = Number(alias.qty_multiplier);
+    const qtyMultiplier = Number.isFinite(multNum) && multNum > 0 ? Math.round(multNum) : 1;
+    const billedQty = stockRef ? rawQty * qtyMultiplier : 0;
+    const priceNum = Number(alias.harga_tagih);
+    const unitPrice = Number.isFinite(priceNum) && priceNum >= 0 ? priceNum : 0;
+    const hppRaw = Number(stockRow?.hpp ?? stockRow?.harga_beli ?? stockRow?.harga_modal ?? 0);
+    const unitHpp = Number.isFinite(hppRaw) && hppRaw >= 0 ? hppRaw : 0;
+    const subtotal = billedQty * unitPrice;
+
+    return {
+      resi_log_id: resiLogId,
+      raw_product_name: it.nama_produk,
+      raw_variant: it.variasi || "",
+      raw_qty: rawQty,
+      stock_ref: stockRef,
+      stock_name_snapshot: stockRow ? (normText(stockRow.nama_barang) || null) : null,
+      qty_multiplier: qtyMultiplier,
+      billed_qty: billedQty,
+      unit_price: unitPrice,
+      unit_hpp_snapshot: unitHpp,
+      subtotal,
+      alias_id: alias.id != null ? Number(alias.id) : null,
+    };
+  });
+
+  return { rows, matchedAliasCount };
 }
 
 Deno.serve(async (req) => {
@@ -278,7 +500,8 @@ Deno.serve(async (req) => {
     const supabaseUrl = Deno.env.get("SUPABASE_URL");
     const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
     const geminiApiKey = Deno.env.get("GEMINI_API_KEY");
-    const geminiModel = Deno.env.get("GEMINI_MODEL") || "gemini-2.5-flash";
+    const rawGeminiModel = (Deno.env.get("GEMINI_MODEL") || "gemini-3.5-flash-lite").trim();
+    const geminiModel = rawGeminiModel.replace(/^models\//i, "") || "gemini-3.5-flash-lite";
 
     if (!supabaseUrl || !serviceRoleKey) {
       return jsonRes({ ok: false, error: "SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY belum tersedia." }, 500);
@@ -323,14 +546,14 @@ Deno.serve(async (req) => {
         );
       }
 
-      // Cek duplikat file sebelum memanggil AI Vision agar hemat token
+      // Cek duplikat file sebelum memanggil AI Vision agar hemat kuota
       if (sha256) {
         const dupFile = await findExistingResi(supabase, { sha256 });
         if (dupFile) {
           return jsonRes({
             ok: true,
             status: dupFile.reason,
-            message: `Foto yang sama sudah ada (${dupFile.existing.no_resi || dupFile.existing.no_pesanan}, status: ${dupFile.existing.status}).`,
+            message: `Foto/halaman yang sama sudah ada (${dupFile.existing.no_resi || dupFile.existing.no_pesanan}, status: ${dupFile.existing.status}).`,
             existing: dupFile.existing,
           });
         }
@@ -346,8 +569,9 @@ Deno.serve(async (req) => {
       parsed = sanitizeParsed(rawAi, qrHint, sha256);
     }
 
-    // Cek duplikat nomor resi / nomor pesanan
+    // Cek duplikat sha256 / no_resi / (platform + no_pesanan)
     const dupResi = await findExistingResi(supabase, {
+      sha256: mode === "save_only" ? sha256 : undefined,
       platform: parsed.platform,
       noPesanan: parsed.no_pesanan,
       noResi: parsed.no_resi,
@@ -362,13 +586,15 @@ Deno.serve(async (req) => {
       });
     }
 
-    const partnerAccountId = await matchPartnerAccountId(supabase, parsed.pengirim_nama);
+    const partnerAccountId = await matchPartnerAccountId(supabase, parsed.platform, parsed.pengirim_nama);
 
     if (dryRun) {
       return jsonRes({
         ok: true,
         status: "PREVIEW",
-        message: "Berhasil dibaca (belum disimpan ke Pending).",
+        message: partnerAccountId
+          ? "Berhasil dibaca & cocok akun partner (belum disimpan ke Pending)."
+          : "Berhasil dibaca (belum disimpan ke Pending).",
         partner_account_id: partnerAccountId,
         parsed,
       });
@@ -400,7 +626,7 @@ Deno.serve(async (req) => {
       no_resi: parsed.no_resi,
       partner_account_id: partnerAccountId,
       transaksi_id: null,
-      status: "PENDING",
+      status: PENDING_STATUS,
       source_file: `upload_kasir:${fileName}`,
       raw_payload: rawPayload,
       storage_mime_type: mimeType,
@@ -416,6 +642,14 @@ Deno.serve(async (req) => {
       .single();
 
     if (insertErr) {
+      if (insertErr.code === "23505") {
+        return jsonRes({
+          ok: true,
+          status: "DUPLICATE_RESI",
+          message: "Resi / No. Pesanan sudah ada di database.",
+          parsed,
+        });
+      }
       return jsonRes(
         {
           ok: false,
@@ -428,14 +662,67 @@ Deno.serve(async (req) => {
       );
     }
 
+    // Simpan seluruh daftar produk ke tabel public.resi_import_items (+ cek alias)
+    let insertedItemsCount = 0;
+    let matchedAliasCount = 0;
+    if (parsed.items.length > 0 && inserted?.id != null) {
+      const built = await buildResiItemRows(
+        supabase,
+        Number(inserted.id),
+        parsed.platform,
+        partnerAccountId,
+        parsed.items,
+      );
+      if (built.rows.length > 0) {
+        const { error: itemErr } = await supabase
+          .from("resi_import_items")
+          .insert(built.rows);
+        if (itemErr) {
+          // Rollback header agar tidak meninggalkan pending kosong
+          await supabase.from("resi_import_log").delete().eq("id", inserted.id);
+          return jsonRes(
+            {
+              ok: false,
+              error: `Gagal menyimpan daftar produk ke resi_import_items: ${itemErr.message}`,
+              details: itemErr.details || null,
+              parsed,
+            },
+            500,
+          );
+        }
+        insertedItemsCount = built.rows.length;
+        matchedAliasCount = built.matchedAliasCount;
+      }
+    }
+
+    const msgParts = [`${insertedItemsCount} produk`];
+    if (matchedAliasCount > 0) msgParts.push(`${matchedAliasCount} cocok alias`);
+    if (partnerAccountId === null && parsed.pengirim_nama) msgParts.push("partner belum terdaftar");
+
     return jsonRes({
       ok: true,
       status: "INSERTED",
-      message: "Masuk ke daftar resi pending.",
+      message: insertedItemsCount > 0
+        ? `Masuk daftar Pending (${msgParts.join(", ")}).`
+        : "Masuk daftar Pending (0 produk terbaca — cek manual).",
       record: inserted,
+      partner_account_id: partnerAccountId,
+      inserted_items_count: insertedItemsCount,
+      matched_alias_count: matchedAliasCount,
       parsed,
     });
   } catch (err) {
+    if (err instanceof GeminiRateLimitError) {
+      return jsonRes(
+        {
+          ok: false,
+          code: err.isDailyQuota ? "DAILY_QUOTA" : "RATE_LIMIT",
+          retry_after_sec: err.retryAfterSec,
+          error: err.message,
+        },
+        429,
+      );
+    }
     const msg = err instanceof Error ? err.message : String(err);
     return jsonRes({ ok: false, error: msg }, 500);
   }

@@ -1,9 +1,11 @@
 // js/resi-upload-batch.js
-// Upload Batch Foto & PDF Resi E-Commerce -> Kompresi / Render per Halaman PDF & Hint QR/Barcode -> Edge Function (Gemini Vision) -> Pending resi_import_log
+// Upload Batch Foto & PDF Resi E-Commerce -> Kompresi / Render per Halaman PDF & Hint QR/Barcode -> Edge Function (Gemini Vision) -> PENDING_REVIEW + resi_import_items
 
 (function () {
   const EDGE_FN_NAME = 'upload-resi-batch';
-  const MAX_CONCURRENCY = 2;
+  const MAX_CONCURRENCY = 1;       // 1 per waktu agar aman di bawah limit 15 RPM Free Tier Gemini
+  const AI_MIN_INTERVAL_MS = 4500; // Jeda minimal antar panggilan AI Vision (~13 request/menit)
+  const MAX_429_RETRIES = 2;       // Ulang otomatis bila terkena HTTP 429 sementara
   const MAX_DIM_PX = 1400;
   const JPEG_QUALITY = 0.82;
   const PDF_MAX_DIM_PX = 1600;
@@ -18,6 +20,7 @@
     running: false,
     autoSave: true,
     loadingPdf: 0,
+    lastAiCallAt: 0,
     seq: 0,
     qrChain: Promise.resolve(),
     pdfRenderChain: Promise.resolve(),
@@ -38,6 +41,10 @@
 
   function _ubAttr(v) {
     return _ubEsc(v).replace(/`/g, '&#96;');
+  }
+
+  function _ubSleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
   }
 
   function _ubToast(type, msg, dur = 3500) {
@@ -159,7 +166,7 @@
       '        <i data-lucide="file-up" class="w-4 h-4 text-emerald-600 shrink-0"></i>',
       '        <span class="truncate">Upload Batch Foto &amp; PDF Resi</span>',
       '      </h3>',
-      '      <p class="text-[11px] text-slate-500 mt-0.5">Baca QR/Barcode, no. resi, pengirim, produk &amp; jumlah otomatis via AI Vision</p>',
+      '      <p class="text-[11px] text-slate-500 mt-0.5">Baca QR/Barcode, no. resi, pengirim, produk &amp; jumlah otomatis via AI Vision (jeda aman 4,5 dtk/item)</p>',
       '    </div>',
       '    <button type="button" onclick="closeResiUploadBatchModal()" class="w-8 h-8 rounded-full hover:bg-slate-200 flex items-center justify-center text-slate-500 shrink-0" title="Tutup">',
       '      <i data-lucide="x" class="w-4 h-4"></i>',
@@ -240,7 +247,6 @@
   }
 
   function _ubInjectButtons() {
-    // 1. Tombol di header kartu Scan QR / Pending pada form Penjualan
     const pendingBtn = document.querySelector('button[onclick*="openPendingResiListModal"]');
     if (pendingBtn && pendingBtn.parentElement && !document.getElementById('btn-upload-resi-bar')) {
       pendingBtn.parentElement.classList.add('flex-wrap');
@@ -255,7 +261,6 @@
       _ubIcons(btn);
     }
 
-    // 2. Tombol di dalam header modal Daftar Resi Pending
     const modal = document.getElementById('modal-resi-pending-list');
     if (modal) {
       const refreshBtn = modal.querySelector('button[onclick*="refreshResiPendingList"]');
@@ -601,15 +606,38 @@
     });
   }
 
-  async function _ubExtractInvokeError(error) {
-    if (!error) return 'Terjadi kesalahan tidak diketahui';
+  async function _ubExtractInvokePayload(error) {
+    const out = { message: 'Terjadi kesalahan tidak diketahui', code: '', retryAfterSec: 0, status: 0 };
+    if (!error) return out;
+    out.message = String(error.message || error);
     try {
-      if (error.context && typeof error.context.json === 'function') {
-        const j = await error.context.json();
-        if (j && (j.error || j.message)) return String(j.error || j.message);
+      if (error.context) {
+        out.status = Number(error.context.status || 0);
+        if (typeof error.context.json === 'function') {
+          const j = await error.context.json();
+          if (j) {
+            if (j.error || j.message) out.message = String(j.error || j.message);
+            if (j.code) out.code = String(j.code);
+            if (j.retry_after_sec) out.retryAfterSec = Number(j.retry_after_sec) || 0;
+          }
+        }
       }
     } catch (_) {}
-    return String(error.message || error);
+    if (!out.retryAfterSec) {
+      const m = out.message.match(/retry\s+in\s+([\d.]+)\s*s/i);
+      if (m) out.retryAfterSec = Math.ceil(Number(m[1]) || 0);
+    }
+    return out;
+  }
+
+  async function _ubWaitAiSlot(item) {
+    if (_ubState.lastAiCallAt <= 0) return;
+    const elapsed = Date.now() - _ubState.lastAiCallAt;
+    const waitMs = AI_MIN_INTERVAL_MS - elapsed;
+    if (waitMs <= 100) return;
+    item.message = 'Menunggu jeda aman kuota AI (' + (waitMs / 1000).toFixed(1) + ' dtk)...';
+    _ubRender();
+    await _ubSleep(waitMs);
   }
 
   async function _ubProcessSingle(item, mode) {
@@ -619,15 +647,27 @@
       return;
     }
 
+    const effectiveMode = (mode === 'smart_retry' && item.parsed)
+      ? (_ubState.autoSave ? 'save_only' : 'local_preview')
+      : mode;
+
+    if (effectiveMode === 'local_preview') {
+      item.status = 'PREVIEW';
+      item.message = 'Hasil baca AI sebelumnya siap disimpan ke Pending.';
+      return;
+    }
+
     item.status = 'PROCESSING';
-    item.message = mode === 'save_only'
-      ? 'Menyimpan ke Pending...'
+    item.message = effectiveMode === 'save_only'
+      ? 'Menyimpan hasil baca sebelumnya ke Pending (tanpa panggil AI)...'
       : (item.sourceType === 'pdf_page' ? 'Merender halaman PDF & membaca QR...' : 'Membaca QR & mengompres foto...');
     _ubRender();
 
     try {
       let body;
-      if (mode === 'save_only') {
+      let isAiCall = false;
+
+      if (effectiveMode === 'save_only') {
         body = {
           mode: 'save_only',
           dryRun: false,
@@ -641,6 +681,7 @@
           parsed: item.parsed,
         };
       } else {
+        isAiCall = true;
         let base64, mimeType, fileSize, sha256, qrHint;
         if (item.sourceType === 'pdf_page') {
           const rendered = await _ubRenderPdfPageQueued(item);
@@ -665,11 +706,6 @@
         item.uploadedSize = fileSize;
         item.sha256 = sha256;
         item.qrHint = qrHint;
-        const shortQr = qrHint && qrHint.length > 36 ? qrHint.slice(0, 36) + '...' : qrHint;
-        item.message = shortQr
-          ? 'Menganalisis via AI Vision (QR: ' + shortQr + ')...'
-          : 'Menganalisis via AI Vision...';
-        _ubRender();
 
         body = {
           mode: _ubState.autoSave ? 'extract_and_save' : 'extract_only',
@@ -685,12 +721,58 @@
         };
       }
 
-      const { data, error } = await supabaseClient.functions.invoke(EDGE_FN_NAME, { body });
-      if (error) {
+      let data = null;
+      let lastErrInfo = null;
+      const maxAttempts = isAiCall ? (1 + MAX_429_RETRIES) : 1;
+
+      for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (isAiCall) {
+          await _ubWaitAiSlot(item);
+          const shortQr = item.qrHint && item.qrHint.length > 32 ? item.qrHint.slice(0, 32) + '...' : item.qrHint;
+          item.message = shortQr
+            ? 'Menganalisis via AI Vision (QR: ' + shortQr + ')' + (attempt > 1 ? ' [ulang ' + attempt + ']' : '') + '...'
+            : 'Menganalisis via AI Vision' + (attempt > 1 ? ' [ulang ' + attempt + ']' : '') + '...';
+          _ubRender();
+          _ubState.lastAiCallAt = Date.now();
+        }
+
+        const res = await supabaseClient.functions.invoke(EDGE_FN_NAME, { body });
+        if (!res.error) {
+          data = res.data;
+          lastErrInfo = null;
+          break;
+        }
+
+        lastErrInfo = await _ubExtractInvokePayload(res.error);
+        const isRateLimit = (
+          lastErrInfo.code === 'RATE_LIMIT' ||
+          lastErrInfo.status === 429 ||
+          /exceeded your current quota|rate.?limit/i.test(lastErrInfo.message)
+        );
+        const isDaily = (
+          lastErrInfo.code === 'DAILY_QUOTA' ||
+          /per\s*day|daily|limit:\s*0\b/i.test(lastErrInfo.message)
+        );
+
+        if (isAiCall && isRateLimit && !isDaily && attempt < maxAttempts) {
+          const waitSec = Math.min(65, Math.max(6, (lastErrInfo.retryAfterSec || 15) + 2));
+          for (let s = waitSec; s > 0; s--) {
+            item.message = 'Limit 15/menit tercapai, tunggu ' + s + ' dtk lalu lanjut otomatis...';
+            _ubRender();
+            await _ubSleep(1000);
+          }
+          _ubState.lastAiCallAt = 0;
+          continue;
+        }
+        break;
+      }
+
+      if (lastErrInfo) {
         item.status = 'ERROR';
-        item.message = await _ubExtractInvokeError(error);
+        item.message = lastErrInfo.message;
         return;
       }
+
       if (!data || !data.ok) {
         item.status = 'ERROR';
         item.message = (data && data.error) ? String(data.error) : 'Respons Edge Function tidak valid.';
@@ -728,6 +810,7 @@
     const total = targets.length;
     let done = 0;
     let insertedCount = 0;
+    let previewCount = 0;
     let dupCount = 0;
     let errCount = 0;
     let cursor = 0;
@@ -756,6 +839,7 @@
         await _ubProcessSingle(item, mode);
         done += 1;
         if (item.status === 'INSERTED') insertedCount += 1;
+        else if (item.status === 'PREVIEW') previewCount += 1;
         else if (item.status === 'DUPLICATE') dupCount += 1;
         else if (item.status === 'ERROR') errCount += 1;
         updateProgress();
@@ -779,11 +863,10 @@
 
     const parts = [];
     if (insertedCount) parts.push(insertedCount + ' masuk Pending');
+    if (previewCount) parts.push(previewCount + ' preview');
     if (dupCount) parts.push(dupCount + ' duplikat');
     if (errCount) parts.push(errCount + ' gagal');
-    if (mode === 'extract_only' && !errCount && !dupCount) {
-      _ubToast('info', 'Semua file selesai dibaca sebagai preview.');
-    } else if (parts.length) {
+    if (parts.length) {
       _ubToast(errCount ? 'warning' : 'success', 'Batch selesai: ' + parts.join(', ') + '.', 4500);
     }
   }
@@ -804,7 +887,7 @@
   function retryFailedResiBatch() {
     const failed = _ubState.items.filter((it) => it.status === 'ERROR');
     if (!failed.length) return;
-    _ubRunQueue(failed, 'extract_and_save');
+    _ubRunQueue(failed, 'smart_retry');
   }
 
   function saveAllResiBatchPreviews() {
@@ -846,7 +929,13 @@
             ? 'Membaca PDF...'
             : (counts.QUEUED > 0 ? 'Proses ' + counts.QUEUED + ' Item' : 'Proses File'));
     }
-    if (retryBtn) retryBtn.classList.toggle('hidden', _ubState.running || counts.ERROR === 0);
+    if (retryBtn) {
+      const savedParsedCount = _ubState.items.filter((it) => it.status === 'ERROR' && it.parsed).length;
+      retryBtn.classList.toggle('hidden', _ubState.running || counts.ERROR === 0);
+      retryBtn.textContent = savedParsedCount > 0 && savedParsedCount === counts.ERROR
+        ? 'Simpan Ulang (' + counts.ERROR + ')'
+        : 'Coba Lagi Gagal';
+    }
     if (savePrevBtn) savePrevBtn.classList.toggle('hidden', _ubState.running || counts.PREVIEW === 0);
     if (clearBtn) clearBtn.disabled = _ubState.running || _ubState.loadingPdf > 0;
     if (progWrap && !_ubState.items.length) progWrap.classList.add('hidden');
@@ -991,7 +1080,6 @@
     _ubInstallHooks();
   }
 
-  // Export global
   window.openResiUploadBatchModal = openResiUploadBatchModal;
   window.closeResiUploadBatchModal = closeResiUploadBatchModal;
   window.toggleResiBatchAutoSave = toggleResiBatchAutoSave;
