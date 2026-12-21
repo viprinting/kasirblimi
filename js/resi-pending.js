@@ -151,7 +151,7 @@ function _ensureResiModalsMounted() {
       '    <div class="flex flex-wrap gap-2 justify-end">',
       '      <button type="button" onclick="closeResiConfirmModal()" class="px-4 py-2.5 rounded-xl font-bold text-xs text-slate-600 bg-white border border-slate-200 hover:bg-slate-100">Batal</button>',
       '      <button type="button" id="btn-resi-own-pack" onclick="confirmOwnResiPackOnly()" class="hidden px-4 py-2.5 rounded-xl font-bold text-xs text-sky-700 bg-sky-50 border border-sky-200 hover:bg-sky-100">Tandai Packing Saja</button>',
-      '      <button type="button" onclick="applyPendingResiToForm()" class="px-4 py-2.5 rounded-xl font-black text-xs text-white bg-blue-600 hover:bg-blue-700 shadow-lg shadow-blue-500/20 flex items-center gap-1.5">',
+      '      <button type="button" id="btn-resi-apply-to-form" onclick="applyPendingResiToForm()" class="px-4 py-2.5 rounded-xl font-black text-xs text-white bg-blue-600 hover:bg-blue-700 disabled:bg-slate-300 disabled:text-slate-500 disabled:shadow-none disabled:cursor-not-allowed shadow-lg shadow-blue-500/20 flex items-center gap-1.5 transition-all">',
       '        <i data-lucide="arrow-down-to-line" class="w-4 h-4"></i>',
       '        <span>Muat ke Form Penjualan</span>',
       '      </button>',
@@ -802,8 +802,330 @@ async function lookupAndPromptResi(rawCode) {
   }
 }
 
+function _isResiPelangganLinked(resi) {
+  if (!resi) return false;
+  const hasAcc =
+    resi.partner_account_id !== null &&
+    resi.partner_account_id !== undefined &&
+    String(resi.partner_account_id).trim() !== '' &&
+    Number(resi.partner_account_id) > 0;
+  const hasPel =
+    resi.pelanggan_id !== null &&
+    resi.pelanggan_id !== undefined &&
+    String(resi.pelanggan_id).trim() !== '';
+  return hasAcc && hasPel;
+}
+
+function _renderResiConfirmMeta(resi) {
+  const meta = document.getElementById('resi-confirm-meta');
+  if (!meta || !resi) return;
+
+  const custObj = _findPelangganForResi(resi);
+  const isOwn = String(resi.account_type || '').toUpperCase() === 'OWN';
+  const isLinked = _isResiPelangganLinked(resi);
+  const showPicker = !isLinked || Boolean(_resiState.changingPelanggan);
+  const senderName = String(resi.sender_name || '').trim();
+  const displayShop = String(resi.shop_label || senderName || '-').trim();
+  const prefillVal = _resiState.selectedLinkPelangganName || '';
+
+  meta.className = 'relative z-20 px-4 py-3 ' + (isLinked ? 'bg-emerald-50/70 border-b border-emerald-200' : 'bg-amber-50/90 border-b border-amber-200') + ' text-xs shrink-0 space-y-2';
+
+  const headerLine = [
+    '<div class="flex flex-wrap items-center gap-2">',
+    '  <span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase ' + (isOwn ? 'bg-sky-100 text-sky-700' : 'bg-amber-100 text-amber-800') + '">' + _resiEsc(resi.account_type || 'PARTNER') + '</span>',
+    '  <span class="font-mono font-bold text-slate-800">Pesanan: ' + _resiEsc(resi.no_pesanan) + '</span>',
+    '  <span class="font-mono text-slate-600">Resi: ' + _resiEsc(resi.no_resi || '-') + '</span>',
+    (senderName ? '  <span class="text-slate-600">Pengirim: <b class="text-slate-800">' + _resiEsc(senderName) + '</b></span>' : ''),
+    '</div>'
+  ].join('\n');
+
+  let linkSection = '';
+  if (!showPicker) {
+    linkSection = [
+      '<div class="flex flex-wrap items-center justify-between gap-2 bg-white/80 border border-emerald-200 rounded-xl px-3 py-2">',
+      '  <div class="flex flex-wrap items-center gap-1.5 min-w-0 text-[11px] text-emerald-900">',
+      '    <i data-lucide="link-2" class="w-3.5 h-3.5 text-emerald-600 shrink-0"></i>',
+      '    <span>Pelanggan tertaut: <b>' + _resiEsc(custObj ? custObj.nama : (resi.pelanggan_nama || '-')) + '</b></span>',
+      '    <span class="text-emerald-700/80">(' + _resiEsc(displayShop) + ' • Akun #' + _resiEsc(resi.partner_account_id) + ')</span>',
+      '  </div>',
+      '  <button type="button" onclick="toggleChangeResiPelanggan(true)" class="px-2.5 py-1 rounded-lg bg-white hover:bg-emerald-50 border border-emerald-200 text-[10px] font-bold text-emerald-800 shrink-0">Ganti</button>',
+      '</div>'
+    ].join('\n');
+  } else {
+    linkSection = [
+      '<div class="bg-white border border-amber-300 rounded-xl p-2.5 space-y-1.5">',
+      '  <div class="flex items-center justify-between gap-2">',
+      '    <span class="text-[11px] font-black text-amber-800 flex items-center gap-1.5">',
+      '      <i data-lucide="user-plus" class="w-3.5 h-3.5 shrink-0"></i>',
+      '      <span>' + (isLinked ? 'Ganti Pelanggan Tertaut' : 'Wajib Tautkan Nama Pelanggan Sebelum Lanjut') + '</span>',
+      '    </span>',
+      (isLinked ? '    <button type="button" onclick="toggleChangeResiPelanggan(false)" class="text-[10px] font-bold text-slate-500 hover:text-slate-700">Batal</button>' : ''),
+      '  </div>',
+      '  <div class="flex flex-wrap sm:flex-nowrap items-stretch gap-2">',
+      '    <div class="relative flex-1 min-w-[180px]">',
+      '      <input id="resi-link-pelanggan-input" type="text" value="' + _resiEsc(prefillVal) + '" autocomplete="off" placeholder="Ketik / pilih nama pelanggan..." onfocus="filterResiLinkPelanggan()" oninput="filterResiLinkPelanggan()" onblur="setTimeout(hideResiLinkPelangganDropdown, 150)" class="w-full px-3 py-2 rounded-lg border border-slate-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-100 text-xs font-bold text-slate-800 outline-none bg-white">',
+      '      <div id="resi-link-pelanggan-dropdown" class="hidden absolute left-0 right-0 top-full mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-52 overflow-y-auto z-50 divide-y divide-slate-100"></div>',
+      '    </div>',
+      '    <button type="button" id="resi-link-pelanggan-btn" onclick="linkSelectedPelangganToResi()" ' + (_resiState.linkingPelanggan ? 'disabled' : '') + ' class="px-3.5 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 disabled:opacity-50 text-white text-xs font-black shrink-0 whitespace-nowrap">' + (_resiState.linkingPelanggan ? 'Menautkan...' : 'Tautkan') + '</button>',
+      '    <button type="button" onclick="refreshPelangganForResiLink()" title="Muat ulang daftar pelanggan" class="px-2.5 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-600 shrink-0">',
+      '      <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>',
+      '    </button>',
+      '  </div>',
+      '  <p class="text-[10px] text-slate-500">Pemilihan pelanggan otomatis menautkan pengirim ini ke akun partner sehingga seluruh mapping alias tersimpan khusus ke akun tersebut (bukan global).</p>',
+      '</div>'
+    ].join('\n');
+  }
+
+  meta.innerHTML = headerLine + '\n' + linkSection;
+  _resiIcons(meta);
+}
+
+function toggleChangeResiPelanggan(open) {
+  _resiState.changingPelanggan = Boolean(open);
+  if (!open) {
+    _resiState.selectedLinkPelangganId = '';
+    _resiState.selectedLinkPelangganName = '';
+  }
+  const resi = _resiState.currentLookup?.resi;
+  if (resi) {
+    _renderResiConfirmMeta(resi);
+    if (open) {
+      setTimeout(() => {
+        const inp = document.getElementById('resi-link-pelanggan-input');
+        if (inp) {
+          inp.focus();
+          filterResiLinkPelanggan();
+        }
+      }, 30);
+    }
+  }
+}
+
+function hideResiLinkPelangganDropdown() {
+  const dd = document.getElementById('resi-link-pelanggan-dropdown');
+  if (dd) dd.classList.add('hidden');
+}
+
+function filterResiLinkPelanggan() {
+  const inp = document.getElementById('resi-link-pelanggan-input');
+  const dd = document.getElementById('resi-link-pelanggan-dropdown');
+  if (!inp || !dd) return;
+
+  const q = String(inp.value || '').trim().toLowerCase();
+  if (_resiState.selectedLinkPelangganName && _resiState.selectedLinkPelangganName.toLowerCase() !== q) {
+    _resiState.selectedLinkPelangganId = '';
+  }
+  _resiState.selectedLinkPelangganName = inp.value || '';
+
+  const list = (Array.isArray(dataPelangganGlobal) ? dataPelangganGlobal : [])
+    .filter((p) => p && p.id && p.nama)
+    .slice()
+    .sort((a, b) => String(a.nama || '').localeCompare(String(b.nama || ''), 'id'));
+
+  const filtered = q
+    ? list.filter((p) =>
+        String(p.nama || '').toLowerCase().includes(q) ||
+        String(p.kode_toko || '').toLowerCase().includes(q) ||
+        String(p.telepon || '').toLowerCase().includes(q)
+      )
+    : list;
+
+  if (!filtered.length) {
+    dd.innerHTML = '<div class="px-3 py-2.5 text-[11px] text-slate-400 font-semibold">Pelanggan tidak ditemukan. Tambah dulu di menu Pelanggan lalu tekan tombol refresh.</div>';
+    dd.classList.remove('hidden');
+    return;
+  }
+
+  dd.innerHTML = filtered.slice(0, 40).map((p) => {
+    const pid = String(p.id).replace(/'/g, '&#39;').replace(/"/g, '&quot;');
+    const tag = p.is_toko && p.kode_toko
+      ? '<span class="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-700 text-[9px] font-black shrink-0">' + _resiEsc(p.kode_toko) + '</span>'
+      : '';
+    const telp = p.telepon
+      ? '<span class="text-[10px] text-slate-400 truncate">' + _resiEsc(p.telepon) + '</span>'
+      : '';
+    return '<button type="button" onmousedown="event.preventDefault(); selectResiLinkPelanggan(\'' + pid + '\')" class="w-full text-left px-3 py-2 hover:bg-blue-50 flex items-center justify-between gap-2 transition-colors">' +
+      '<div class="min-w-0 flex items-center gap-1.5">' +
+      '  <span class="text-xs font-bold text-slate-800 truncate">' + _resiEsc(p.nama) + '</span>' +
+      tag +
+      '</div>' +
+      telp +
+    '</button>';
+  }).join('');
+  dd.classList.remove('hidden');
+}
+
+function selectResiLinkPelanggan(pelangganId) {
+  const list = Array.isArray(dataPelangganGlobal) ? dataPelangganGlobal : [];
+  const pel = list.find((p) => String(p.id) === String(pelangganId));
+  if (!pel) return;
+  _resiState.selectedLinkPelangganId = String(pel.id);
+  _resiState.selectedLinkPelangganName = String(pel.nama || '');
+  const inp = document.getElementById('resi-link-pelanggan-input');
+  if (inp) inp.value = String(pel.nama || '');
+  hideResiLinkPelangganDropdown();
+}
+
+async function refreshPelangganForResiLink() {
+  if (typeof fetchPelanggan !== 'function') {
+    _resiToast('warning', 'Fungsi muat ulang pelanggan tidak tersedia.');
+    return;
+  }
+  try {
+    await fetchPelanggan();
+    _resiToast('info', 'Daftar pelanggan diperbarui (' + (Array.isArray(dataPelangganGlobal) ? dataPelangganGlobal.length : 0) + ').', 2200);
+    filterResiLinkPelanggan();
+  } catch (err) {
+    _resiToast('error', 'Gagal memuat pelanggan: ' + (err?.message || err));
+  }
+}
+
+async function linkSelectedPelangganToResi() {
+  const resi = _resiState.currentLookup?.resi;
+  if (!resi || !supabaseClient || _resiState.linkingPelanggan) return false;
+
+  const list = Array.isArray(dataPelangganGlobal) ? dataPelangganGlobal : [];
+  let pel = _resiState.selectedLinkPelangganId
+    ? list.find((p) => String(p.id) === String(_resiState.selectedLinkPelangganId))
+    : null;
+
+  if (!pel) {
+    const inp = document.getElementById('resi-link-pelanggan-input');
+    const typed = String(inp?.value || '').trim().toUpperCase();
+    if (typed) {
+      pel = list.find((p) => String(p.nama || '').trim().toUpperCase() === typed) || null;
+    }
+  }
+
+  if (!pel || !pel.id) {
+    _resiToast('warning', 'Pilih nama pelanggan dari daftar terlebih dahulu.', 3000);
+    const inp = document.getElementById('resi-link-pelanggan-input');
+    if (inp) {
+      inp.focus();
+      filterResiLinkPelanggan();
+    }
+    return false;
+  }
+
+  _resiState.linkingPelanggan = true;
+  const btn = document.getElementById('resi-link-pelanggan-btn');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Menautkan...';
+  }
+
+  try {
+    const { data, error } = await supabaseClient.rpc('link_resi_pelanggan', {
+      p_resi_log_id: Number(resi.id),
+      p_pelanggan_id: String(pel.id)
+    });
+    if (error) throw new Error(error.message);
+    if (!data || !data.ok) {
+      throw new Error(data?.message || ('Gagal menautkan pelanggan: ' + (data?.reason || 'unknown')));
+    }
+
+    resi.partner_account_id = data.partner_account_id;
+    resi.shop_label = data.shop_label || resi.shop_label;
+    resi.account_type = data.account_type || resi.account_type || 'PARTNER';
+    resi.toko_kode = data.toko_kode ?? null;
+    resi.pelanggan_id = data.pelanggan_id;
+    resi.pelanggan_nama = data.pelanggan_nama;
+    resi.pelanggan_is_toko = Boolean(data.pelanggan_is_toko);
+    resi.pelanggan_kode_toko = data.pelanggan_kode_toko || null;
+    if (data.sender_name) resi.sender_name = data.sender_name;
+
+    _resiState.changingPelanggan = false;
+    _resiState.selectedLinkPelangganId = '';
+    _resiState.selectedLinkPelangganName = '';
+
+    // Segarkan alias otomatis khusus akun yang baru ditautkan untuk item yang belum terpetakan
+    const lookupCode = resi.no_resi || resi.no_pesanan;
+    if (lookupCode) {
+      try {
+        const { data: refreshed } = await supabaseClient.rpc('lookup_pending_resi', { p_code: lookupCode });
+        if (refreshed && refreshed.found && Array.isArray(refreshed.items)) {
+          const byId = new Map(refreshed.items.map((x) => [String(x.id), x]));
+          _resiState.editableItems.forEach((it) => {
+            if (it.stok_id) return;
+            const rf = byId.get(String(it.resi_item_id));
+            if (!rf || (!rf.stock_ref && !rf.stock_name)) return;
+            let matchedStock = null;
+            if (rf.stock_ref && typeof getStockById === 'function') matchedStock = getStockById(rf.stock_ref);
+            if (!matchedStock && rf.stock_name && typeof getStockByName === 'function') matchedStock = getStockByName(rf.stock_name);
+            if (!matchedStock && rf.stock_ref && typeof getStockByName === 'function') matchedStock = getStockByName(rf.stock_ref);
+            if (matchedStock) {
+              const mult = Math.max(0.001, Number(rf.qty_multiplier || 1));
+              const billedQty = Math.max(1, Math.round(Number(rf.billed_qty || (Number(rf.raw_qty || 1) * mult))));
+              let uPrice = Math.max(0, Number(rf.unit_price || 0));
+              if (uPrice <= 0 && typeof getHargaBerlaku === 'function') {
+                uPrice = Number(getHargaBerlaku(matchedStock, pel) || 0);
+              }
+              it.stok_id = matchedStock.id;
+              it.stock_name = matchedStock.nama_barang;
+              it.kategori = matchedStock.kategori;
+              it.sisa_stok = matchedStock.sisa_stok;
+              it.qty_multiplier = mult;
+              it.qty = billedQty;
+              it.unit_price = Math.round(uPrice);
+              it.alias_id = rf.alias_id || null;
+              it.alias_auto_matched = Boolean(rf.alias_auto_matched);
+              it.orig_stok_id = matchedStock.id;
+              it.orig_qty_multiplier = Math.max(1, Math.round(mult));
+              it.orig_unit_price = Math.round(uPrice);
+            }
+          });
+        }
+      } catch (_) {}
+    }
+
+    // Lengkapi harga Rp 0 untuk item yang sudah terpetakan jika tarif pelanggan tersedia
+    if (typeof getStockById === 'function' && typeof getHargaBerlaku === 'function') {
+      _resiState.editableItems.forEach((it) => {
+        if (it.stok_id && Number(it.unit_price || 0) <= 0) {
+          const st = getStockById(it.stok_id);
+          if (st) {
+            const hp = Number(getHargaBerlaku(st, pel) || 0);
+            if (hp > 0) it.unit_price = Math.round(hp);
+          }
+        }
+      });
+    }
+
+    const subtitle = document.getElementById('resi-confirm-subtitle');
+    if (subtitle) {
+      subtitle.textContent = (resi.platform || 'MARKETPLACE') + ' • ' + (resi.shop_label || '-') + ' • ' + resi.no_pesanan;
+    }
+
+    _renderResiConfirmMeta(resi);
+    _renderResiAliasOptBar(resi);
+    _renderResiConfirmItems();
+    _updateResiConfirmSummary();
+
+    if (typeof refreshResiPendingList === 'function') {
+      refreshResiPendingList({ renderModal: _isPendingListModalOpen() }).catch(() => {});
+    }
+
+    _resiToast('success', 'Pelanggan ' + data.pelanggan_nama + ' ditautkan ke akun ' + (data.shop_label || ('#' + data.partner_account_id)) + '.', 3500);
+    return true;
+  } catch (err) {
+    _resiToast('error', err?.message || String(err), 4500);
+    return false;
+  } finally {
+    _resiState.linkingPelanggan = false;
+    if (btn && document.body.contains(btn)) {
+      btn.disabled = false;
+      btn.textContent = 'Tautkan';
+    }
+  }
+}
+
 function _openResiConfirmModal(lookupData) {
   _resiState.currentLookup = lookupData;
+  _resiState.changingPelanggan = false;
+  _resiState.selectedLinkPelangganId = '';
+  _resiState.selectedLinkPelangganName = '';
+  _resiState.linkingPelanggan = false;
+
   const resi = lookupData.resi || {};
   const custObj = _findPelangganForResi(resi);
   const rawItems = Array.isArray(lookupData.items) ? lookupData.items : [];
@@ -850,24 +1172,13 @@ function _openResiConfirmModal(lookupData) {
   });
 
   const subtitle = document.getElementById('resi-confirm-subtitle');
-  const meta = document.getElementById('resi-confirm-meta');
   const btnOwnPack = document.getElementById('btn-resi-own-pack');
 
   if (subtitle) {
-    subtitle.textContent = (resi.platform || 'MARKETPLACE') + ' • ' + (resi.shop_label || '-') + ' • ' + resi.no_pesanan;
+    subtitle.textContent = (resi.platform || 'MARKETPLACE') + ' • ' + (resi.shop_label || resi.sender_name || '-') + ' • ' + resi.no_pesanan;
   }
 
-  if (meta) {
-    const isOwn = String(resi.account_type || '').toUpperCase() === 'OWN';
-    meta.innerHTML = [
-      '<div class="flex flex-wrap items-center gap-2">',
-      '  <span class="px-2 py-0.5 rounded-full text-[10px] font-black uppercase ' + (isOwn ? 'bg-sky-100 text-sky-700' : 'bg-amber-100 text-amber-700') + '">' + _resiEsc(resi.account_type || 'PARTNER') + '</span>',
-      '  <span class="font-mono font-bold text-slate-800">Pesanan: ' + _resiEsc(resi.no_pesanan) + '</span>',
-      '  <span class="font-mono text-slate-600">Resi: ' + _resiEsc(resi.no_resi || '-') + '</span>',
-      '  <span class="text-slate-700">Pelanggan: <b>' + _resiEsc(custObj ? custObj.nama : (resi.pelanggan_nama || 'Belum ditautkan')) + '</b></span>',
-      '</div>'
-    ].join('\n');
-  }
+  _renderResiConfirmMeta(resi);
   _renderResiAliasOptBar(resi);
 
   if (btnOwnPack) {
@@ -875,6 +1186,7 @@ function _openResiConfirmModal(lookupData) {
   }
 
   _renderResiConfirmItems();
+  _updateResiConfirmSummary();
 
   const modal = document.getElementById('modal-resi-confirm');
   if (modal) {
@@ -882,6 +1194,15 @@ function _openResiConfirmModal(lookupData) {
     modal.style.display = 'flex';
     activeModal = 'modal-resi-confirm';
     _resiIcons(modal);
+  }
+
+  if ((!Array.isArray(dataPelangganGlobal) || !dataPelangganGlobal.length) && typeof fetchPelanggan === 'function') {
+    fetchPelanggan().then(() => {
+      if (!_isResiPelangganLinked(resi)) {
+        const inp = document.getElementById('resi-link-pelanggan-input');
+        if (inp && document.activeElement === inp) filterResiLinkPelanggan();
+      }
+    }).catch(() => {});
   }
 }
 
@@ -1258,14 +1579,25 @@ function _updateResiConfirmSummary() {
   const total = _resiState.editableItems.reduce((s, it) => s + (Number(it.qty || 0) * Number(it.unit_price || 0)), 0);
   const unmapped = _resiState.editableItems.filter((it) => !it.stok_id).length;
   const zeroPrice = _resiState.editableItems.filter((it) => Number(it.unit_price || 0) <= 0).length;
+  const isLinked = _isResiPelangganLinked(_resiState.currentLookup?.resi);
 
   const totEl = document.getElementById('resi-confirm-total');
   const warnEl = document.getElementById('resi-confirm-warning');
+  const applyBtn = document.getElementById('btn-resi-apply-to-form');
+
   if (totEl) totEl.textContent = _resiRp(total);
+  if (applyBtn) {
+    applyBtn.disabled = !isLinked;
+    applyBtn.title = isLinked
+      ? 'Muat item & simpan mapping alias otomatis ke akun tertaut'
+      : 'Tautkan nama pelanggan terlebih dahulu sebelum melanjutkan';
+  }
   if (warnEl) {
     const msgs = [];
+    if (!isLinked) msgs.push('Tautkan nama pelanggan terlebih dahulu');
     if (unmapped > 0) msgs.push(unmapped + ' item belum dipetakan ke stok');
     if (zeroPrice > 0) msgs.push(zeroPrice + ' item harga Rp 0');
+    warnEl.className = isLinked ? 'text-[11px] font-bold text-amber-700' : 'text-[11px] font-black text-rose-700';
     warnEl.textContent = msgs.join(' • ');
   }
 }
@@ -1292,31 +1624,49 @@ function _renderResiAliasOptBar(resi) {
     meta.insertAdjacentElement('afterend', bar);
   }
 
-  const platform = String(resi?.platform || 'SHOPEE').trim().toUpperCase() || 'SHOPEE';
-  const hasAcc = resi?.partner_account_id !== null && resi?.partner_account_id !== undefined && String(resi.partner_account_id).trim() !== '';
+  const isLinked = _isResiPelangganLinked(resi);
   const shopLabel = String(resi?.shop_label || ('Akun #' + resi?.partner_account_id)).trim();
+  const pelLabel = String(resi?.pelanggan_nama || '').trim();
 
-  bar.className = 'mt-2 px-3 py-2 rounded-xl bg-violet-50/70 border border-violet-200 flex flex-wrap items-center justify-between gap-2';
-  bar.innerHTML = [
-    '<label for="resi-save-alias-toggle" class="flex items-center gap-2 text-[11px] font-bold text-violet-900 cursor-pointer select-none">',
-    '  <input type="checkbox" id="resi-save-alias-toggle" checked class="w-3.5 h-3.5 rounded accent-violet-600">',
-    '  <span>Simpan mapping ke Alias Produk otomatis</span>',
-    '</label>',
-    '<select id="resi-save-alias-scope" class="px-2 py-1 rounded-lg bg-white border border-violet-200 text-[10px] font-bold text-violet-900 outline-none">',
-    hasAcc ? '  <option value="account" selected>Khusus akun: ' + _resiEsc(shopLabel) + '</option>' : '',
-    '  <option value="global"' + (hasAcc ? '' : ' selected') + '>Global semua akun ' + _resiEsc(platform) + '</option>',
-    '</select>'
-  ].join('\n');
+  if (isLinked) {
+    bar.className = 'mx-4 mt-2 px-3 py-2 rounded-xl bg-violet-50 border border-violet-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-violet-900 shrink-0';
+    bar.innerHTML = [
+      '<div class="flex items-center gap-1.5 font-bold min-w-0">',
+      '  <i data-lucide="lock" class="w-3.5 h-3.5 text-violet-600 shrink-0"></i>',
+      '  <span class="truncate">Alias produk otomatis tersimpan ke akun: <b>' + _resiEsc(shopLabel) + '</b>' + (pelLabel ? ' (' + _resiEsc(pelLabel) + ')' : '') + '</span>',
+      '</div>',
+      '<span class="px-2 py-0.5 rounded-full bg-violet-600 text-white text-[9px] font-black uppercase shrink-0">Aktif • Khusus Akun</span>'
+    ].join('\n');
+  } else {
+    bar.className = 'mx-4 mt-2 px-3 py-2 rounded-xl bg-rose-50 border border-rose-200 flex flex-wrap items-center justify-between gap-2 text-[11px] text-rose-800 shrink-0';
+    bar.innerHTML = [
+      '<div class="flex items-center gap-1.5 font-bold min-w-0">',
+      '  <i data-lucide="shield-alert" class="w-3.5 h-3.5 text-rose-600 shrink-0"></i>',
+      '  <span>Tautkan pelanggan terlebih dahulu agar alias produk wajib tersimpan khusus ke akun tersebut (bukan global).</span>',
+      '</div>',
+      '<span class="px-2 py-0.5 rounded-full bg-rose-600 text-white text-[9px] font-black uppercase shrink-0">Wajib Tautkan</span>'
+    ].join('\n');
+  }
+  _resiIcons(bar);
 }
 
-async function _saveLearnedAliasesForResi(resi, items, scope) {
+async function _saveLearnedAliasesForResi(resi, items) {
   const result = { saved: 0, updated: 0, failed: 0 };
   if (!supabaseClient || !resi || !Array.isArray(items) || !items.length) return result;
 
+  if (!_isResiPelangganLinked(resi)) {
+    console.warn('[resi-pending] Batal simpan alias: partner_account_id / pelanggan belum tertaut.');
+    result.failed = items.filter((it) => it && it.stok_id).length;
+    return result;
+  }
+
   const platform = String(resi.platform || 'SHOPEE').trim().toUpperCase() || 'SHOPEE';
-  const hasAcc = resi.partner_account_id !== null && resi.partner_account_id !== undefined && String(resi.partner_account_id).trim() !== '';
-  const usePartner = scope === 'account' && hasAcc;
-  const partnerAccId = usePartner ? Number(resi.partner_account_id) : null;
+  const partnerAccId = Number(resi.partner_account_id);
+  if (!Number.isFinite(partnerAccId) || partnerAccId <= 0) {
+    console.warn('[resi-pending] Batal simpan alias: partnerAccId tidak valid:', resi.partner_account_id);
+    result.failed = items.filter((it) => it && it.stok_id).length;
+    return result;
+  }
 
   const jobs = [];
   for (const it of items) {
@@ -1334,12 +1684,12 @@ async function _saveLearnedAliasesForResi(resi, items, scope) {
     const origPrice = Math.max(0, Math.round(Number(it.orig_unit_price || 0)));
 
     const mappingChanged = String(it.stok_id) !== String(it.orig_stok_id || '') || mult !== prevMult;
-    const priceChanged = usePartner && unitPrice > 0 && unitPrice !== origPrice;
-    const needsSave = !it.alias_id || mappingChanged || priceChanged;
+    const priceChanged = unitPrice > 0 && unitPrice !== origPrice;
+    const needsSave = !it.alias_id || Boolean(it.alias_auto_matched) || mappingChanged || priceChanged;
     if (!needsSave) continue;
 
     const stockRef = String(it.stock_name || it.stok_id).trim();
-    const hargaTagih = (usePartner && unitPrice > 0) ? unitPrice : null;
+    const hargaTagih = unitPrice > 0 ? unitPrice : null;
 
     jobs.push(
       supabaseClient.rpc('upsert_partner_product_alias', {
@@ -1368,7 +1718,7 @@ async function _saveLearnedAliasesForResi(resi, items, scope) {
 
   if (jobs.length) {
     await Promise.all(jobs);
-    console.info('[resi-pending] auto-alias selesai:', { platform, scope: usePartner ? 'account' : 'global', partnerAccId, ...result });
+    console.info('[resi-pending] auto-alias akun selesai:', { platform, partnerAccId, ...result });
   }
   return result;
 }
@@ -1377,6 +1727,28 @@ async function applyPendingResiToForm() {
   const lookup = _resiState.currentLookup;
   if (!lookup || !lookup.resi) return false;
   const resi = lookup.resi;
+
+  if (!_isResiPelangganLinked(resi)) {
+    if (window.Swal) {
+      await window.Swal.fire({
+        icon: 'warning',
+        title: 'Pelanggan Belum Ditautkan',
+        text: 'Tautkan nama pelanggan terlebih dahulu di bagian atas modal agar mapping alias produk otomatis tersimpan khusus ke akun tersebut (bukan global).',
+        confirmButtonColor: '#d97706'
+      });
+    } else {
+      _resiToast('warning', 'Tautkan nama pelanggan terlebih dahulu sebelum melanjutkan.', 4000);
+    }
+    _renderResiConfirmMeta(resi);
+    setTimeout(() => {
+      const inp = document.getElementById('resi-link-pelanggan-input');
+      if (inp) {
+        inp.focus();
+        filterResiLinkPelanggan();
+      }
+    }, 30);
+    return false;
+  }
 
   if (!_resiState.editableItems.length) {
     _resiToast('warning', 'Tidak ada item untuk dimuat.');
@@ -1397,10 +1769,6 @@ async function applyPendingResiToForm() {
     if (!ask.isConfirmed) return false;
   }
 
-  const _aliasSaveToggle = document.getElementById('resi-save-alias-toggle');
-  const _aliasSaveScopeEl = document.getElementById('resi-save-alias-scope');
-  const _shouldSaveAlias = _aliasSaveToggle ? _aliasSaveToggle.checked : true;
-  const _aliasScope = _aliasSaveScopeEl ? _aliasSaveScopeEl.value : (resi.partner_account_id ? 'account' : 'global');
   const _resiLearnSnap = { ...resi };
   const _itemsLearnSnap = _resiState.editableItems.map((it) => ({ ...it }));
 
@@ -1471,20 +1839,19 @@ async function applyPendingResiToForm() {
 
   mountResiScanBar();
 
+  // Wajib simpan mapping alias produk otomatis ke akun pelanggan yang tertaut (tidak ada opsi matikan / global)
   let _aliasInfo = '';
-  if (_shouldSaveAlias) {
-    const _aliasRes = await _saveLearnedAliasesForResi(_resiLearnSnap, _itemsLearnSnap, _aliasScope);
-    if (_aliasRes.saved > 0) _aliasInfo += ' • ' + _aliasRes.saved + ' alias tersimpan';
-    if (_aliasRes.failed > 0) _aliasInfo += ' • ' + _aliasRes.failed + ' alias gagal';
-  }
+  const _aliasRes = await _saveLearnedAliasesForResi(_resiLearnSnap, _itemsLearnSnap);
+  if (_aliasRes.saved > 0) _aliasInfo += ' • ' + _aliasRes.saved + ' alias akun tersimpan';
+  if (_aliasRes.failed > 0) _aliasInfo += ' • ' + _aliasRes.failed + ' alias gagal';
 
   const hasZero = cartItems.some((c) => Number(c.harga || 0) <= 0);
   _resiToast(
-    hasZero ? 'warning' : 'success',
+    (hasZero || _aliasRes.failed > 0) ? 'warning' : 'success',
     (hasZero
       ? 'Resi ' + resi.no_pesanan + ' dimuat. Lengkapi harga Rp 0 & cek metode bayar sebelum menyimpan.'
       : cartItems.length + ' item dari resi ' + resi.no_pesanan + ' siap diproses.') + _aliasInfo,
-    4000
+    4500
   );
   return true;
 }
