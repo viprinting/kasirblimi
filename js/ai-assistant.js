@@ -110,7 +110,7 @@
         '**Cara Mencatat Pembelian, Biaya Operasional & Refund:**\n' +
         '1. **Pembelian**: buka menu **Pembelian** untuk mencatat stok/alat masuk dan kas keluar.\n' +
         '2. **Biaya Operasional**: buka menu **Biaya / Operasional** untuk pengeluaran rutin.\n' +
-        '3. **Refund**: tetap di menu **Biaya / Operasional**, lalu alihkan ke mode **Refund** untuk mencatat pengembalian dana ke pelanggan.'
+        '3. **Refund**: tetap di menu **Biaya / Operasional**, lalu alihkan ke mode **Refund** untuk mencatat pengembalian dana ke pelanggan (hanya arus kas keluar, **tidak** otomatis mengembalikan stok; bila barang kembali layak jual, stok disesuaikan manual oleh Administrator di menu **Stok**).'
     },
     {
       id: 'utang_transfer',
@@ -122,7 +122,19 @@
         '1. Buka **Menu Lainnya** (ikon menu di navigasi bawah/sidebar).\n' +
         '2. Pilih **Utang** untuk mencatat atau melunasi utang supplier (satuan maupun multi).\n' +
         '3. Pilih **Transfer** untuk memindahkan saldo antar dompet/metode tanpa dihitung sebagai omset.\n' +
-        '4. Pilih **Cancel** untuk melihat transaksi yang telah dihapus lunak (`DIHAPUS`), atau **Pending** untuk pesanan tertunda.'
+        '4. Pilih **Cancel** untuk melihat transaksi yang telah dihapus lunak (`DIHAPUS`), atau **Pending** untuk pesanan tertunda. Penghapusan dilakukan Administrator lewat tombol **Hapus** di **Riwayat & Laporan** (otomatis menyesuaikan stok, piutang/utang, dan pasangan **TRANSFER SALDO**).'
+    },
+    {
+      id: 'stok_kembali',
+      chip: 'Hapus & Stok',
+      keywords: ['hapus transaksi', 'stok kembali', 'pengembalian stok', 'retur', 'retur resi', 'kembali stok', 'batalkan transaksi', 'batal jual', 'hapus nota', 'stok balik', 'refund stok', 'restock', 'transfer saldo hapus'],
+      phrases: ['stok kembali', 'stok balik', 'hapus transaksi', 'retur resi', 'apakah stok kembali', 'hapus dari riwayat', 'batal transaksi'],
+      answer:
+        '**Apakah Stok Kembali Otomatis Saat Hapus / Retur / Refund?**\n' +
+        '1. **Hapus dari Riwayat & Laporan (eksekusi khusus Administrator)**: tombol **Hapus** memanggil `hapus_transaksi` (minta alasan opsional), mengubah kategori menjadi `DIHAPUS`, menolkan nominal kas, dan **otomatis menyesuaikan stok & piutang/utang** (`Penjualan` mengembalikan stok & menghapus piutang; `Pembelian` membatalkan tambahan stok & menghapus utang; `Penerimaan Piutang`/`Pembayaran Utang` memulihkan sisa; `TRANSFER SALDO` ikut menghapus pasangan `-OUT` & `-IN`).\n' +
+        '2. **Transaksi ber-resi**: diblokir dari hapus langsung bila terikat `resi_import_log` / `resi_return_log`; batalkan lewat alur resi/retur lebih dulu.\n' +
+        '3. **Retur Resi E-Commerce**: saat ini **belum** menambah stok otomatis; bila barang retur layak jual kembali, Administrator menyesuaikan stok manual di menu **Stok**.\n' +
+        '4. **Refund (Biaya / Operasional)**: hanya mencatat arus kas `KELUAR` dan **tidak** mengembalikan stok otomatis. Bila barang kembali layak jual, sesuaikan manual di menu **Stok**.'
     },
     {
       id: 'admin_menu',
@@ -520,7 +532,7 @@
 
   function _aiFormatFaqAnswerForRole(faq, ctx) {
     if (faq.adminOnly && ctx.role !== 'admin') {
-      return 'Menu ini khusus **Administrator** (tidak tampil pada akun Kasir Cabang). Silakan masuk sebagai Administrator lewat layar **Pilih Identitas Toko** (atau shortcut `Ctrl+M` di desktop).\n\n' + faq.answer;
+      return 'Catatan akses: pengelolaan menu ini khusus **Administrator** (tidak tampil pada akun Kasir Cabang), namun berikut cara kerjanya:\n\n' + faq.answer;
     }
     return faq.answer;
   }

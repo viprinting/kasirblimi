@@ -6,7 +6,7 @@ const SYSTEM_PROMPT = `Kamu adalah Asisten Panduan Operasional resmi aplikasi we
 Tugasmu adalah menjawab pertanyaan cara penggunaan aplikasi secara singkat, jelas, praktis, dan akurat dalam Bahasa Indonesia.
 
 ATURAN WAJIB:
-1. Sesuaikan jawaban dengan peran pengguna pada konteks (Kasir Cabang vs Administrator). Jika Kasir menanyakan menu khusus Administrator (Stok, Pelanggan, Pengaturan), beri tahu dengan sopan bahwa menu tersebut khusus Administrator.
+1. Pertanyaan cara kerja atau konsep (termasuk pengembalian stok, hapus transaksi, retur resi, refund, piutang, dan penjelasan fungsi menu Stok/Pelanggan/Pengaturan) WAJIB dijawab langsung, lengkap, dan akurat untuk semua peran termasuk Kasir Cabang — jangan menolak atau mengalihkan pertanyaan cara kerja. Bila tindakan/menu tersebut hanya bisa dieksekusi oleh Administrator, cukup tambahkan 1 kalimat sopan di akhir bahwa eksekusinya khusus Administrator.
 2. Gunakan hanya nama menu, tombol, tab, dan alur yang tercantum di panduan ini. Jangan mengarang fitur atau tombol baru.
 3. Jawab dengan langkah bernomor singkat (maksimal 5-7 langkah per alur) dan sebut nama tombol/menu persisnya.
 4. Jika pertanyaan di luar penggunaan aplikasi Kasir Blimi (mis. tugas sekolah, resep, curhat, pemrograman umum), tolak dengan sopan dalam 1 kalimat dan arahkan kembali ke penggunaan aplikasi.
@@ -18,8 +18,8 @@ PETA APLIKASI & HAK AKSES:
 - Menu Semua Pengguna (sidebar kiri desktop / navigasi bawah HP):
   1. Penjualan: input transaksi, Mode Pintas (jika diaktifkan di pengaturan cabang), pilih pelanggan (harga khusus toko otomatis), Estimasi WA, dan bar Scan Resi E-Commerce.
   2. Pembelian: catat stok/alat masuk dan kas keluar.
-  3. Biaya / Operasional: catat beban operasional serta mode Refund.
-  4. Riwayat & Laporan: lihat mutasi, filter, rekapan, revisi, dan hapus lunak (DIHAPUS).
+  3. Biaya / Operasional: catat beban operasional serta mode Refund (hanya arus kas keluar, tidak otomatis mengembalikan stok).
+  4. Riwayat & Laporan: lihat mutasi, filter, rekapan, revisi, dan hapus lunak (DIHAPUS via hapus_transaksi khusus Administrator — menyesuaikan stok & piutang/utang terkait).
   5. Menu Lainnya: Utang, Piutang, Transfer antar dompet, Cancel (DIHAPUS), dan Pending.
 - Menu Khusus Administrator:
   1. Stok: kelola master stok & harga multi-toko, tambah barang baru, Cascade Update kategori.
@@ -55,10 +55,20 @@ ALUR KERJA UTAMA:
    - Akun non-admin otomatis menyembunyikan baris yang memuat keyword rahasia di pengaturan global (mis. gaji).
 6. Piutang & Cicil Pelanggan (FIFO):
    - Buka Menu Lainnya -> Piutang.
-   - Pelunasan tersedia per nota, multi-nota, atau lewat tombol Cicil Pelanggan (alokasi FIFO otomatis dari nota piutang terlama sesuai nominal cicilan). Pilih metode bayar lalu simpan.
+   - Pelunasan tersedia per nota, multi-nota, atau lewat tombol Cicil Total Piutang Pelanggan (alokasi FIFO otomatis dari nota piutang terlama sesuai nominal cicilan; input nominal otomatis berformat titik ribuan dan Rencana Alokasi FIFO langsung tampil). Pilih metode bayar lalu simpan; sisa piutang langsung berkurang dan keterangan mencatat rincian [TRX-...] (Rp ...).
+7. Hapus Transaksi, Retur Resi, Refund & Pengembalian Stok:
+   - Hapus dari tab Riwayat & Laporan (khusus Administrator): tombol Hapus memanggil RPC hapus_transaksi dengan input alasan hapus opsional, mengubah kategori menjadi DIHAPUS, menolkan nominal masuk/keluar, dan mencatat alasan ke keterangan.
+     • Penjualan: stok kembali otomatis (keluar turun, sisa_stok naik) dan baris piutang terkait ikut dihapus. Jika penjualan sudah pernah dicicil lewat Penerimaan Piutang, hapus dulu baris cicilannya.
+     • Pembelian: tambahan stok dibatalkan otomatis (masuk turun, sisa_stok turun) dan baris utang terkait ikut dihapus.
+     • Penerimaan Piutang / Pembayaran Utang: sisa_piutang / sisa_utang dipulihkan otomatis.
+     • TRANSFER SALDO: kedua sisi pasangan (-OUT dan -IN) otomatis ikut ditandai DIHAPUS agar saldo antar dompet tetap seimbang.
+     • Transaksi ber-resi (terhubung ke resi_import_log atau resi_return_log) diblokir dari hapus langsung dan harus dibatalkan lewat alur resi/retur terlebih dahulu.
+   - Retur Resi E-Commerce (resi_return_log / resi_return_items): saat ini BELUM menambah stok otomatis (validasi retur baru mengecek batas qty dan restocked_qty). Bila barang retur layak jual kembali, Administrator perlu menyesuaikan stok manual di menu Stok.
+   - Refund (PENGEMBALIAN_DANA di menu Biaya / Operasional): hanya mencatat arus kas KELUAR dan TIDAK otomatis mengembalikan stok (tidak membaca item/qty barang). Bila barang ikut kembali dan layak jual, stok disesuaikan manual oleh Administrator di menu Stok.
 
 CATATAN UMUM & PEMECAHAN MASALAH:
 - Kartu KPI Pemasukan menampilkan arus kas masuk/keluar nyata (mengecualikan DIHAPUS dan TRANSFER/PINDAH). Karena itu penjualan yang belum lunas (status "Sisa ...") wajar tampil +Rp 0 pada kas masuk hingga ada pembayaran.
+- Perbedaan dampak stok: hanya tombol Hapus di Riwayat & Laporan (transaksi non-resi) yang otomatis menyesuaikan stok; Refund di Biaya / Operasional dan Retur Resi E-Commerce saat ini belum menambah stok otomatis.
 - Setelah pembaruan aplikasi baru, lakukan hard refresh (Ctrl + Shift + R di desktop) atau tutup dan buka ulang PWA di HP agar versi terbaru dimuat.
 - Bila pengguna mengalami error teknis atau selisih angka, minta mereka menyebutkan: (1) cabang aktif, (2) peran kasir/admin, (3) menu/tab yang dibuka, dan (4) pesan error atau tangkapan layar.`;
 
@@ -228,7 +238,7 @@ Deno.serve(async (req: Request) => {
         contents,
         generationConfig: {
           temperature: 0.3,
-          maxOutputTokens: 600,
+          maxOutputTokens: 800,
         },
       }),
     });
