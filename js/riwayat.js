@@ -1576,23 +1576,28 @@ function _rwExtractResiFromRow(row) {
   const ref = String(row?.referensi || row?.no_resi || '');
   const m = ket.match(/(?:\|\s*)?Resi\s*:?\s*([A-Z0-9-]{6,})/i);
   if (m && m[1]) return m[1].trim().toUpperCase();
-  const r = ref.match(/\b(SPXID[A-Z0-9]+|NLID[A-Z0-9]+|JX[A-Z0-9]+|ID\d{10,}|CM\d{8,}|JT\d{10,}|LP\d{10,})\b/i);
-  return r ? r[1].trim().toUpperCase() : '';
+  const courierRe = /\b(SPXID[A-Z0-9]+|NLID[A-Z0-9]+|JX[A-Z0-9]+|ID\d{10,}|CM\d{8,}|JT\d{10,}|LP\d{10,})\b/i;
+  const r = ref.match(courierRe);
+  if (r && r[1]) return r[1].trim().toUpperCase();
+  const b = ket.match(/\[\s*(SPXID[A-Z0-9]+|NLID[A-Z0-9]+|JX[A-Z0-9]+|ID\d{10,}|CM\d{8,}|JT\d{10,}|LP\d{10,}|JP\d{8,}|TK\d{8,})\s*\]/i);
+  return (b && b[1]) ? b[1].trim().toUpperCase() : '';
 }
 
 function _rwDetectRowShippingKind(row) {
   const resi = _rwExtractResiFromRow(row);
-  const ket = String(row?.keterangan || '').toUpperCase();
-  const pel = String(row?.pelanggan || row?.subjek || '').toUpperCase();
-  const blob = `${ket} ${pel} ${resi}`;
-
-  if (/\b(INSTANT|SAMEDAY|SAME\s*DAY|GOSEND|GRABEXPRESS|GRAB\s*INSTANT|SHOPEE\s*INSTANT|SPX\s*INSTANT|INSTAN)\b/.test(blob)) {
-    return 'instant_sameday';
-  }
-
   // Jika tidak ada nomor resi sama sekali, otomatis dianggap transaksi offline/langsung
   if (!resi) {
     return 'offline';
+  }
+
+  const shipMeta = String(row?.jenis_pengiriman || row?.layanan_pengiriman || row?.shipping_type || '').toUpperCase();
+  const ket = String(row?.keterangan || '').toUpperCase();
+  const ref = String(row?.referensi || row?.no_resi || '').toUpperCase();
+  const pel = String(row?.pelanggan || row?.subjek || '').toUpperCase();
+  const blob = `${shipMeta} ${ket} ${ref} ${pel} ${resi}`;
+
+  if (/\b(INSTANT|SAMEDAY|SAME\s*DAY|GOSEND|GRABEXPRESS|GRAB\s*INSTANT|SHOPEE\s*INSTANT|SPX\s*INSTANT|INSTAN)\b/.test(blob)) {
+    return 'instant_sameday';
   }
 
   return 'reguler_hemat_kargo';

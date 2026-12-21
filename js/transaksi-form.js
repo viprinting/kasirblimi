@@ -1069,7 +1069,26 @@ async function savePenjualan() {
   const refText = validated.refValue ? ` [${validated.refValue}]` : '';
   const ketItems = validated.items.map((it) => `${it.nama} (${it.qty})`).join(', ');
   const ketPrefix = jenisOrderan ? `[${jenisOrderan}] ` : '';
-  const keterangan = `${ketPrefix}${ketItems}${refText}${catatanTambahan ? ' - ' + catatanTambahan : ''}`;
+  let keterangan = `${ketPrefix}${ketItems}${refText}${catatanTambahan ? ' - ' + catatanTambahan : ''}`;
+  if (
+    typeof window !== 'undefined' &&
+    window._activePendingResi &&
+    typeof window._ubDetectShippingType === 'function' &&
+    typeof window._ubPrependShippingToKeterangan === 'function' &&
+    !/\b(INSTANT\s*\/\s*SAMEDAY|REGULER\s*\/\s*HEMAT\s*\/\s*KARGO)\b/i.test(keterangan)
+  ) {
+    const _ar = window._activePendingResi;
+    const _shipInput = Object.assign(
+      {},
+      (_ar.raw_payload && typeof _ar.raw_payload === 'object') ? _ar.raw_payload : {},
+      _ar,
+      { keterangan: `${_ar.keterangan || ''} ${catatanTambahan || ''}`.trim() }
+    );
+    const _shipType = window._ubDetectShippingType(_shipInput);
+    if (_shipType) {
+      keterangan = window._ubPrependShippingToKeterangan(keterangan, _shipType);
+    }
+  }
 
   const payload = {
     type: kat.penjualan,

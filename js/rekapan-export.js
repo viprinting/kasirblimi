@@ -2340,7 +2340,7 @@ async function salinRekapanKeClipboard(formatMode = null) {
     const waNotaSet = new Set();
     rows.forEach((r, idx) => {
       const k = r && (r.trx_id || r.id || r.invoice || r.rowKey);
-      waNotaSet.add(k ? String(k) : `__row_99526`);
+      waNotaSet.add(k ? String(k) : `__row_${idx}`);
     });
     lines.push(`Nota / Pelanggan: *${waNotaSet.size.toLocaleString('id-ID')} Nota / ${groups.length.toLocaleString('id-ID')} Pelanggan*`);
     lines.push(`Total Qty: *${totalQty}*`);

@@ -1522,28 +1522,31 @@ function _kwUpdateCicilPreview() {
 window._kwUpdateCicilPreview = _kwUpdateCicilPreview;
 
 function _kwFallbackMethodOptionsHtml() {
-  const candidates = [
-    '_kwBuildMethodOptionsHtml',
-    '_kwGetMethodOptionsHtml',
-    '_buildPaymentMethodOptionsHtml',
-    '_kwRenderPaymentOptions'
-  ];
-  for (const name of candidates) {
-    if (typeof window[name] === 'function') {
-      try {
-        const html = window[name]();
-        if (typeof html === 'string' && html.trim()) return html;
-      } catch (_) {}
-    }
+  let list = [];
+  if (typeof _kwGetPaymentMethods === 'function') {
+    try {
+      const res = _kwGetPaymentMethods({ includeInactive: false, includeBendahara: true, includeShopee: true });
+      if (Array.isArray(res) && res.length) list = res;
+    } catch (_) {}
   }
-  const list = Array.isArray(_keuanganState?.paymentMethods) ? _keuanganState.paymentMethods
-    : (Array.isArray(window.paymentMethods) ? window.paymentMethods : []);
+  if (!list.length && typeof getPaymentMethods === 'function') {
+    try {
+      const res = getPaymentMethods({ includeInactive: false, includeBendahara: true });
+      if (Array.isArray(res) && res.length) list = res;
+    } catch (_) {}
+  }
+  if (!list.length) {
+    list = Array.isArray(_keuanganState?.paymentMethods) ? _keuanganState.paymentMethods
+      : (Array.isArray(window.paymentMethods) ? window.paymentMethods : []);
+  }
   if (list.length) {
     return list.map((m) => {
       const val = String(m?.nama_db || m?.kode || m?.nama || m || '').trim();
-      const lbl = String(m?.label_tampil || m?.nama || val).trim();
+      const lbl = (typeof _kwGetDisplayMethodLabel === 'function' && val)
+        ? _kwGetDisplayMethodLabel(val, false)
+        : String(m?.label_tampil || m?.nama || val).trim();
       return `<option value="${_kwAttr(val)}">${_kwEsc(lbl)}</option>`;
-    }).join('');
+    }).filter((opt) => !opt.includes('value=""')).join('');
   }
   return '<option value="CASH">CASH</option><option value="TRANSFER">TRANSFER</option>';
 }
@@ -1673,7 +1676,7 @@ async function eksekusiCicilPelanggan() {
   const refVal = String(document.getElementById('kw-cicil-ref')?.value || '').trim();
   const payCheck = (typeof _kwValidatePaymentSelection === 'function')
     ? _kwValidatePaymentSelection(metodeVal, refVal)
-    : { ok: true, meta: { nama_db: metodeVal || 'CASH' }, refValue: refVal };
+    : (() => { const d = (typeof getActualCashMethod === 'function') ? getActualCashMethod() : ''; const name = String(metodeVal || (typeof d === 'string' ? d : d?.nama_db) || '').trim(); return { ok: Boolean(name), meta: { nama_db: name }, refValue: refVal, message: 'Pilih metode pembayaran terlebih dahulu.' }; })();
   if (!payCheck.ok) {
     _kwToast('warning', payCheck.message || 'Pilih metode pembayaran.', 3000);
     return false;
