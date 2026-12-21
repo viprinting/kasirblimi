@@ -1519,6 +1519,11 @@ function _kwUpdateCicilPreview() {
     }
   }
 }
+function _kwMaskInput(val) {
+  const digits = String(val == null ? '' : val).replace(/\D+/g, '').replace(/^0+(?=\d)/, '');
+  return digits ? digits.replace(/\B(?=(\d{3})+(?!\d))/g, '.') : '';
+}
+window._kwMaskInput = _kwMaskInput;
 window._kwUpdateCicilPreview = _kwUpdateCicilPreview;
 
 function _kwFallbackMethodOptionsHtml() {
