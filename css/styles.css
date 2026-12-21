@@ -1,0 +1,513 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap');
+
+:root {
+  --app-bg: #f1f5f9;
+  --app-surface: #ffffff;
+  --app-primary: #2563eb;
+  --app-primary-soft: #eff6ff;
+  --app-border: #e2e8f0;
+  --sidebar-width: 260px;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  font-family: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  background: radial-gradient(circle at top right, #eff6ff 0%, #f8fafc 38%, #f1f5f9 100%);
+  color: #0f172a;
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100dvh;
+  -webkit-tap-highlight-color: transparent;
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+}
+
+button, a, label {
+  touch-action: manipulation;
+}
+
+/* Ruang bawah aman untuk bottom nav di HP/tablet, diringkas di desktop */
+.pb-safe {
+  padding-bottom: calc(env(safe-area-inset-bottom) + 5.75rem);
+}
+
+@media (min-width: 1024px) {
+  .pb-safe {
+    padding-bottom: 2rem;
+  }
+}
+
+/* Cegah auto-zoom Safari iOS hanya di HP & tablet */
+@media (max-width: 1023px) {
+  input, select, textarea {
+    font-size: 16px !important;
+  }
+}
+
+/* Format angka monospaced rata kanan */
+.accounting {
+  text-align: right;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Hilangkan spinner pada input angka */
+.qty-input::-webkit-outer-spin-button,
+.qty-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.qty-input[type='number'] {
+  -moz-appearance: textfield;
+}
+
+/* Scrollbar modern tipis */
+.custom-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+.custom-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background-color: #cbd5e1;
+  border-radius: 999px;
+}
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background-color: #94a3b8;
+}
+
+/* ========================================================================== */
+/* NAVIGASI: MOBILE BOTTOM NAV & DESKTOP SIDEBAR (>= 1024px)                  */
+/* ========================================================================== */
+#mobile-bottom-nav {
+  padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+.nav-active {
+  color: var(--app-primary) !important;
+}
+.nav-active svg,
+.nav-active i {
+  transform: translateY(-2px);
+  transition: transform 0.2s ease;
+}
+
+/* Sidebar Desktop */
+.sidebar-nav-btn {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.72rem 0.95rem;
+  border-radius: 0.95rem;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: #475569;
+  background: transparent;
+  border: 1px solid transparent;
+  transition: all 0.18s ease;
+  text-align: left;
+  position: relative;
+}
+
+.sidebar-nav-btn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
+}
+
+.sidebar-nav-btn.nav-active {
+  background: var(--app-primary-soft);
+  color: var(--app-primary) !important;
+  border-color: #bfdbfe;
+  font-weight: 700;
+  box-shadow: 0 2px 10px -4px rgba(37, 99, 235, 0.35);
+}
+
+.sidebar-nav-btn.nav-active::before {
+  content: '';
+  position: absolute;
+  left: -0.75rem;
+  top: 22%;
+  bottom: 22%;
+  width: 4px;
+  border-radius: 0 999px 999px 0;
+  background: var(--app-primary);
+}
+
+.sidebar-nav-btn.nav-active svg,
+.sidebar-nav-btn.nav-active i {
+  transform: none;
+}
+
+/* Header & wadah saldo dinamis */
+#app-header {
+  background: rgba(255, 255, 255, 0.9);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+
+#balance-container {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+}
+
+#balance-container .animate-pulse {
+  display: flex;
+  align-items: flex-start;
+}
+
+/* Gaya tombol aktif di menu Lainnya */
+.action-btn-active {
+  background-color: #ffffff !important;
+  transform: scale(0.96);
+  box-shadow: 0 10px 20px -6px rgba(15, 23, 42, 0.12), 0 4px 8px -4px rgba(15, 23, 42, 0.08) !important;
+}
+.action-btn-active::after {
+  content: '';
+  position: absolute;
+  bottom: 6px;
+  width: 14px;
+  height: 3px;
+  border-radius: 999px;
+  background-color: currentColor;
+}
+.action-btn-active .icon-box {
+  transform: scale(1.08);
+}
+
+/* ========================================================================== */
+/* RESPONSIVITAS TABLET & HP LANDSCAPE                                        */
+/* ========================================================================== */
+@media (min-width: 768px) and (max-width: 1023px) {
+  #main-content {
+    padding-left: 1.5rem;
+    padding-right: 1.5rem;
+  }
+  #mobile-bottom-nav {
+    padding-left: 1.5rem;
+    padding-right: 1.5rem;
+  }
+}
+
+@media (orientation: landscape) and (max-height: 600px) {
+  #main-content {
+    max-width: 100% !important;
+    padding-left: 0.65rem !important;
+    padding-right: 0.65rem !important;
+  }
+  #riwayat-container .md\:w-auto {
+    width: 100% !important;
+  }
+  #riwayat-container .md\:flex-none {
+    flex: 1 1 0% !important;
+  }
+  .modal-content {
+    max-height: 86vh;
+    margin-top: 8px;
+  }
+  #mobile-bottom-nav {
+    padding-top: 0.15rem;
+    padding-bottom: max(0.2rem, env(safe-area-inset-bottom));
+  }
+  .pb-safe {
+    padding-bottom: calc(env(safe-area-inset-bottom) + 4.5rem);
+  }
+}
+
+/* ========================================================================== */
+/* MODE PINTAS (DIKENDALIKAN OLEH CLASS body.mode-pintas-active)              */
+/* ========================================================================== */
+body.mode-pintas-active .hide-on-pintas {
+  display: none !important;
+}
+body:not(.mode-pintas-active) .show-on-pintas {
+  display: none !important;
+}
+body.mode-pintas-active .qty-wrapper {
+  grid-column: span 4 / span 4 !important;
+}
+body.mode-pintas-active .mode-pintas-full-width {
+  grid-column: 1 / -1 !important;
+}
+
+@media (max-width: 767px) {
+  body.mode-pintas-active #kasir-action-bar {
+    position: fixed;
+    bottom: calc(env(safe-area-inset-bottom) + 64px);
+    left: 12px;
+    right: 12px;
+    width: auto;
+    z-index: 90;
+    border-radius: 14px;
+    box-shadow: 0 -10px 30px rgba(15, 23, 42, 0.14);
+    transition: bottom 0.2s ease-out, padding 0.2s ease-out;
+  }
+  body.mode-pintas-active #section-form-kasir {
+    padding-bottom: 92px !important;
+  }
+}
+
+@media (min-width: 768px), (orientation: landscape) and (max-height: 600px) {
+  body.mode-pintas-active .kasir-item {
+    display: flex !important;
+    align-items: center;
+    gap: 0.55rem;
+    padding: 0.55rem 0.75rem !important;
+  }
+  body.mode-pintas-active .kasir-item-top,
+  body.mode-pintas-active .kasir-item-bottom {
+    display: contents !important;
+  }
+  body.mode-pintas-active .kasir-item-top > .relative.flex-1,
+  body.mode-pintas-active .kasir-item-top > .relative.w-full {
+    order: 1;
+    flex: 1 1 auto;
+    margin-bottom: 0 !important;
+  }
+  body.mode-pintas-active .qty-wrapper {
+    order: 2;
+    grid-column: auto !important;
+    width: 142px !important;
+    display: flex !important;
+  }
+  body.mode-pintas-active .qty-wrapper label {
+    display: none !important;
+  }
+  body.mode-pintas-active .kasir-item-top > button {
+    order: 3;
+    margin-top: 0 !important;
+  }
+}
+
+/* ========================================================================== */
+/* LOADING OVERLAY & MODAL                                                    */
+/* ========================================================================== */
+#loading-overlay {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(248, 250, 252, 0.82);
+  z-index: 10050;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+}
+
+.spinner {
+  width: 42px;
+  height: 42px;
+  border: 4px solid #e2e8f0;
+  border-top: 4px solid var(--app-primary);
+  border-radius: 50%;
+  animation: spin 0.9s linear infinite;
+}
+
+.modal-backdrop {
+  display: none;
+  position: fixed;
+  inset: 0;
+  background: rgba(15, 23, 42, 0.58);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  z-index: 1000;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 20px 12px;
+}
+
+.modal-content {
+  background: #ffffff;
+  width: 96%;
+  max-width: 30rem;
+  border-radius: 24px;
+  max-height: 85vh;
+  overflow-y: auto;
+  animation: slideDown 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+  display: flex;
+  flex-direction: column;
+}
+
+@media (min-width: 1024px) {
+  .modal-backdrop {
+    align-items: center;
+    padding: 24px;
+  }
+  .modal-content {
+    max-width: 34rem;
+  }
+}
+
+#modalContent::-webkit-scrollbar {
+  display: none;
+}
+#modalContent {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+  scroll-behavior: auto !important;
+  -webkit-overflow-scrolling: touch;
+}
+
+/* Kartu & input halus */
+.modern-card {
+  background: #ffffff;
+  border: 1px solid rgba(226, 232, 240, 0.85);
+  border-radius: 1.25rem;
+  box-shadow: 0 4px 20px -10px rgba(15, 23, 42, 0.08);
+}
+
+/* ========================================================================== */
+/* ANIMASI HALUS & UTILITAS TRANSISI (PENGGANTI tailwindcss-animate)          */
+/* ========================================================================== */
+.page-transition {
+  animation: fadeIn 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.animate-spin {
+  animation: spin 1s linear infinite;
+}
+
+.animate-in {
+  animation-duration: 0.25s;
+  animation-fill-mode: both;
+  animation-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+.animate-in.duration-200 {
+  animation-duration: 0.2s;
+}
+.animate-in.duration-300 {
+  animation-duration: 0.3s;
+}
+.fade-in {
+  animation-name: fadeInSimple;
+}
+.zoom-in,
+.zoom-in-95 {
+  animation-name: zoomInSoft;
+}
+.slide-in-from-top-2,
+.slide-in-from-top-4 {
+  animation-name: slideFromTop;
+}
+.slide-in-from-left {
+  animation-name: slideFromLeft;
+}
+
+.animate-blink-3 {
+  animation: blinkHighlight 1.2s ease-in-out 3;
+}
+
+@keyframes spin {
+  0% { transform: rotate(0deg); }
+  100% { transform: rotate(360deg); }
+}
+
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes fadeInSimple {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes slideDown {
+  from { transform: translateY(-28px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+
+@keyframes zoomInSoft {
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+@keyframes slideFromTop {
+  from { opacity: 0; transform: translateY(-12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes slideFromLeft {
+  from { opacity: 0; transform: translateX(-14px); }
+  to { opacity: 1; transform: translateX(0); }
+}
+
+@keyframes blinkHighlight {
+  0%, 100% {
+    background-color: #eff6ff;
+    box-shadow: 0 0 0 4px #60a5fa;
+  }
+  50% {
+    background-color: #dbeafe;
+    box-shadow: 0 0 0 4px rgba(96, 165, 250, 0.22);
+  }
+}
+
+/* ========================================================================== */
+/* AREA CETAK & EXPORT NOTA JPG (#printArea 380px)                            */
+/* ========================================================================== */
+#printArea {
+  position: absolute;
+  left: -9999px;
+  top: 0;
+  background: #ffffff;
+  width: 380px;
+  z-index: -1;
+}
+
+@media print {
+  @page {
+    size: auto;
+    margin: 0;
+  }
+  html, body {
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    display: flex !important;
+    justify-content: center !important;
+    align-items: flex-start !important;
+    min-height: auto !important;
+  }
+  body > *:not(#printArea) {
+    display: none !important;
+  }
+  #printArea {
+    display: block !important;
+    position: static !important;
+    left: auto !important;
+    width: 380px !important;
+    height: auto !important;
+    background: #ffffff !important;
+    margin: 0 auto !important;
+    padding: 0 !important;
+    line-height: 1.25;
+    overflow: visible !important;
+    box-shadow: none !important;
+    box-sizing: border-box !important;
+  }
+}
+
+/* kasirvip-swal-zindex-fix-start */
+.swal2-container {
+  z-index: 10900 !important;
+}
+/* kasirvip-swal-zindex-fix-end */

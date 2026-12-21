@@ -1,0 +1,2104 @@
+// ============================================================================
+// js/riwayat.js
+// Bagian 1/2: State, konfigurasi dinamis dari DB, filter kata sensitif,
+//             initRiwayatStructure responsif, fetchTransactions chunking 1000,
+//             setFilter & smart fetch, openAdvancedFilter, date modal &
+//             shiftMonth, filterByCategoryFromSummary, dismissCategoryTooltip,
+//             dan updateRevisiBadge.
+// ============================================================================
+
+const _RIWAYAT_TOOLTIP_KEY = 'kasir_modern_riwayat_cat_tooltip_dismissed';
+
+const _riwayatState = {
+  viewMode: 'normal',        // 'normal' | 'ringkasan' | 'omset' | 'rincian' | 'rekapan'
+  period: 'hari_ini',       // 'hari_ini' | 'kemarin' | '7_hari' | 'bulan_ini' | 'bulan_lalu' | 'semua' | 'kustom'
+  monthKey: '',              // 'YYYY-MM'
+  dateStart: '',             // 'YYYY-MM-DD'
+  dateEnd: '',               // 'YYYY-MM-DD'
+  search: '',
+  itemSearch: '',
+  categories: [],            // array kode/nama kategori uppercase
+  methods: [],               // array nama_db lowercase
+  tipe: 'semua',             // 'semua' | 'masuk' | 'keluar'
+  onlyRevisi: false,
+  onlyPiutang: false,
+  tokoKode: 'semua',
+  sortBy: 'waktu_desc',      // 'waktu_desc' | 'waktu_asc' | 'nominal_desc'
+  page: 1,
+  pageSize: 30,
+  allRows: [],               // raw data hasil fetch Supabase
+  filteredRows: [],          // data lolos filter (termasuk kata sensitif non-admin)
+  cacheStartIso: null,
+  cacheEndIso: null,
+  cacheCoversAll: false,
+  lastFetchedAt: 0,
+  isFetching: false,
+  tooltipDismissed: false,
+  tooltipCategory: ''
+};
+
+let _riwayatSearchTimer = null;
+let _riwayatInitDone = false;
+
+try {
+  _riwayatState.tooltipDismissed = localStorage.getItem(_RIWAYAT_TOOLTIP_KEY) === '1';
+} catch (_) {}
+
+// ============================================================================
+// HELPER KONFIGURASI DINAMIS TOKO, METODE, KATEGORI & TIMEZONE
+// ============================================================================
+function _getRiwayatShopObj() {
+  if (typeof activeShopConfig !== 'undefined' && activeShopConfig) return activeShopConfig;
+  return (typeof getShopConfig === 'function') ? getShopConfig() : null;
+}
+
+function _isRiwayatAdmin() {
+  if (typeof isAdminMode !== 'undefined' && isAdminMode) return true;
+  const shop = _getRiwayatShopObj();
+  return Boolean(shop && shop.is_admin);
+}
+
+function _getTzOffsetMinutes() {
+  const raw = (typeof getSetting === 'function') ? getSetting('timezone_offset_minutes', null) : null;
+  if (raw === null || raw === undefined || typeof raw === 'boolean' || String(raw).trim() === '') {
+    return 480; // Default WITA (UTC+8)
+  }
+  const num = Number(raw);
+  if (Number.isFinite(num) && num >= -720 && num <= 840) return Math.trunc(num);
+  return 480; // Default WITA (UTC+8)
+}
+
+function _formatOffsetString(offsetMinutes) {
+  const sign = offsetMinutes >= 0 ? '+' : '-';
+  const abs = Math.abs(offsetMinutes);
+  const hh = String(Math.floor(abs / 60)).padStart(2, '0');
+  const mm = String(abs % 60).padStart(2, '0');
+  return `${sign}${hh}:${mm}`;
+}
+
+function _toLocalDateKey(input) {
+  if (!input) return '';
+  if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.trim())) {
+    return input.trim();
+  }
+  const d = (input instanceof Date) ? input : new Date(input);
+  if (Number.isNaN(d.getTime())) return '';
+  const shifted = new Date(d.getTime() + (_getTzOffsetMinutes() * 60000));
+  const y = shifted.getUTCFullYear();
+  const m = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const day = String(shifted.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function _getTodayDateKey() {
+  return _toLocalDateKey(new Date());
+}
+
+function _getMonthKeyFromDateKey(dateKey) {
+  return String(dateKey || _getTodayDateKey()).slice(0, 7);
+}
+
+function _addDaysToDateKey(dateKey, deltaDays) {
+  const parts = String(dateKey).split('-').map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return _getTodayDateKey();
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + Number(deltaDays || 0)));
+  return dt.toISOString().slice(0, 10);
+}
+
+function _getMonthRangeKeys(monthKey) {
+  const mKey = /^\d{4}-\d{2}$/.test(String(monthKey || '')) ? String(monthKey) : _getTodayDateKey().slice(0, 7);
+  const [year, month] = mKey.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return {
+    monthKey: mKey,
+    start: `${year}-${String(month).padStart(2, '0')}-01`,
+    end: `${year}-${String(month).padStart(2, '0')}-${String(lastDay).padStart(2, '0')}`
+  };
+}
+
+function _buildIsoRangeFromDateKeys(startKey, endKey) {
+  const offsetStr = _formatOffsetString(_getTzOffsetMinutes());
+  return {
+    startIso: startKey ? `${startKey}T00:00:00.000${offsetStr}` : null,
+    endIso: endKey ? `${endKey}T23:59:59.999${offsetStr}` : null
+  };
+}
+
+function _formatMonthLabel(monthKey) {
+  if (!/^\d{4}-\d{2}$/.test(String(monthKey || ''))) return '-';
+  const [y, m] = monthKey.split('-').map(Number);
+  const bulan = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+  return `${bulan[(m - 1) % 12]} ${y}`;
+}
+
+function _formatShortDateLabel(dateKey) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(String(dateKey || ''))) return dateKey || '-';
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const bulan = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des'];
+  return `${d} ${bulan[(m - 1) % 12]} ${y}`;
+}
+
+function _formatWaktuRiwayat(isoStr) {
+  if (!isoStr) return { tgl: '-', jam: '', full: '-' };
+  const d = new Date(isoStr);
+  if (Number.isNaN(d.getTime())) return { tgl: String(isoStr), jam: '', full: String(isoStr) };
+  const shifted = new Date(d.getTime() + (_getTzOffsetMinutes() * 60000));
+  const dd = String(shifted.getUTCDate()).padStart(2, '0');
+  const mm = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+  const yyyy = shifted.getUTCFullYear();
+  const hh = String(shifted.getUTCHours()).padStart(2, '0');
+  const mi = String(shifted.getUTCMinutes()).padStart(2, '0');
+  return {
+    tgl: `${dd}/${mm}/${yyyy}`,
+    jam: `${hh}:${mi}`,
+    full: `${dd}/${mm}/${yyyy} ${hh}:${mi}`
+  };
+}
+
+function _ensureDefaultPeriodInitialized() {
+  if (_riwayatState.monthKey && _riwayatState.dateStart && _riwayatState.dateEnd) return;
+  const today = _getTodayDateKey();
+  _riwayatState.period = 'hari_ini';
+  _riwayatState.monthKey = today.slice(0, 7);
+  _riwayatState.dateStart = today;
+  _riwayatState.dateEnd = today;
+}
+
+function _getRingkasTitle() {
+  const shop = _getRiwayatShopObj();
+  const isAdm = _isRiwayatAdmin();
+  const customTitle = (typeof getSetting === 'function') ? getSetting('riwayat_config.judul_ringkas', '') : '';
+  if (isAdm) {
+    return customTitle ? String(customTitle) : 'Riwayat & Laporan Semua Cabang';
+  }
+  if (shop && shop.label_tampil) {
+    return `Riwayat ${shop.label_tampil}`;
+  }
+  return 'Riwayat Transaksi';
+}
+
+function _getNormalizedFilterCategories() {
+  const raw = (typeof getFilterCategories === 'function') ? getFilterCategories() : [];
+  if (!Array.isArray(raw)) return [];
+  return raw.map((c) => {
+    if (typeof c === 'string') {
+      const val = c.trim().toUpperCase();
+      return { value: val, label: val, match: [val], warna: 'slate' };
+    }
+    if (!c || typeof c !== 'object') return null;
+    const value = String(c.value ?? c.kode ?? c.kategori ?? c.nama ?? '').trim().toUpperCase();
+    if (!value) return null;
+    const label = String(c.label ?? c.label_tampil ?? c.nama ?? value).trim();
+    const matchList = Array.isArray(c.match)
+      ? c.match.map((m) => String(m || '').trim().toUpperCase()).filter(Boolean)
+      : [value];
+    return { value, label, match: matchList, warna: String(c.warna || 'slate') };
+  }).filter(Boolean);
+}
+
+function _getNormalizedPaymentMethods() {
+  const isAdm = _isRiwayatAdmin();
+  const raw = (typeof getPaymentMethods === 'function')
+    ? getPaymentMethods({ includeInactive: true, includeBendahara: isAdm })
+    : [];
+  if (!Array.isArray(raw)) return [];
+  return raw.map((m) => {
+    if (typeof m === 'string') {
+      const clean = m.trim();
+      return {
+        nama_db: clean,
+        label_tampil: clean,
+        label_singkat: clean,
+        warna: 'slate',
+        is_aktif: true,
+        is_bendahara: false
+      };
+    }
+    if (!m || typeof m !== 'object') return null;
+    const namaDb = String(m.nama_db ?? m.kode ?? m.nama ?? '').trim();
+    if (!namaDb) return null;
+    return {
+      ...m,
+      nama_db: namaDb,
+      label_tampil: String(m.label_tampil ?? m.label ?? namaDb).trim(),
+      label_singkat: String(m.label_singkat ?? m.label_tampil ?? namaDb).trim(),
+      warna: String(m.warna || 'slate'),
+      is_aktif: m.is_aktif !== false,
+      is_bendahara: Boolean(m.is_bendahara)
+    };
+  }).filter(Boolean);
+}
+
+function _getDisplayMethodLabel(namaDb, shortMode = false) {
+  const rawName = String(namaDb || '').trim();
+  if (!rawName) return '-';
+
+  const shop = _getRiwayatShopObj();
+  if (
+    shop &&
+    shop.default_cash_metode &&
+    shop.label_cash_saldo &&
+    rawName.toLowerCase() === String(shop.default_cash_metode).trim().toLowerCase()
+  ) {
+    return shortMode ? String(shop.label_cash_saldo) : `${shop.label_cash_saldo}`;
+  }
+
+  const allMethods = _getNormalizedPaymentMethods();
+  const found = allMethods.find((m) => m.nama_db.toLowerCase() === rawName.toLowerCase());
+  if (found) {
+    return shortMode ? (found.label_singkat || found.label_tampil) : (found.label_tampil || found.nama_db);
+  }
+  return rawName;
+}
+
+function _getHiddenKeywordsNonAdmin() {
+  if (_isRiwayatAdmin()) return [];
+  if (typeof getSetting !== 'function') return [];
+
+  const raw = getSetting('hidden_keywords_non_admin', []);
+  let list = [];
+  if (Array.isArray(raw)) {
+    list = raw;
+  } else if (typeof raw === 'string') {
+    list = raw.split(',');
+  } else if (raw && typeof raw === 'object' && Array.isArray(raw.keywords)) {
+    list = raw.keywords;
+  }
+  return list
+    .map((k) => String(k || '').trim().toLowerCase())
+    .filter(Boolean);
+}
+
+function _isHiddenForNonAdmin(row, keywordsCache = null) {
+  const keywords = Array.isArray(keywordsCache) ? keywordsCache : _getHiddenKeywordsNonAdmin();
+  if (!keywords.length || !row) return false;
+
+  const haystack = [
+    row.kategori,
+    row.tipe,
+    row.subjek,
+    row.nama_pelanggan,
+    row.metode,
+    row.keterangan,
+    row.catatan_revisi,
+    row.keterangan_selesai,
+    typeof row.detail_json === 'string' ? row.detail_json : JSON.stringify(row.detail_json || '')
+  ].join(' ').toLowerCase();
+
+  return keywords.some((kw) => haystack.includes(kw));
+}
+
+function _parseTrxDetailJson(row) {
+  if (!row || row.detail_json === null || row.detail_json === undefined) return {};
+  if (typeof row.detail_json === 'object') return row.detail_json;
+  if (typeof row.detail_json === 'string') {
+    try {
+      const parsed = JSON.parse(row.detail_json);
+      return (parsed && typeof parsed === 'object') ? parsed : {};
+    } catch (_) {
+      return {};
+    }
+  }
+  return {};
+}
+
+function _parseTrxDetailItems(row) {
+  const detail = _parseTrxDetailJson(row);
+  if (Array.isArray(detail)) return detail;
+  if (Array.isArray(detail.items)) return detail.items;
+  if (Array.isArray(detail.barang)) return detail.barang;
+  return [];
+}
+
+function _hasPendingRevisi(row) {
+  const catatan = String(row?.catatan_revisi || '').trim();
+  const selesai = String(row?.keterangan_selesai || '').trim();
+  return Boolean(catatan && !selesai);
+}
+
+function _getTrxPelanggan(row) {
+  return String(row?.subjek ?? row?.nama_pelanggan ?? '').trim() || '-';
+}
+
+function _getTrxBranchKode(row) {
+  const detail = _parseTrxDetailJson(row);
+  return String(row?.toko_kode ?? detail?.toko_kode ?? detail?.kode_toko ?? '').trim().toLowerCase();
+}
+
+function _getPeriodChipLabel() {
+  switch (_riwayatState.period) {
+    case 'hari_ini':
+      return 'Hari Ini';
+    case 'kemarin':
+      return 'Kemarin';
+    case '7_hari':
+      return '7 Hari Terakhir';
+    case 'bulan_ini':
+      return _formatMonthLabel(_riwayatState.monthKey);
+    case 'bulan_lalu':
+      return _formatMonthLabel(_riwayatState.monthKey);
+    case 'semua':
+      return 'Semua Waktu';
+    case 'kustom':
+      return `${_formatShortDateLabel(_riwayatState.dateStart)} – ${_formatShortDateLabel(_riwayatState.dateEnd)}`;
+    default:
+      return _formatMonthLabel(_riwayatState.monthKey);
+  }
+}
+
+function _countActiveAdvancedFilters() {
+  let count = 0;
+  if (_riwayatState.categories.length > 0) count += 1;
+  if (_riwayatState.methods.length > 0) count += 1;
+  if (_riwayatState.tipe !== 'semua') count += 1;
+  if (_riwayatState.onlyRevisi) count += 1;
+  if (_riwayatState.onlyPiutang) count += 1;
+  if (_isRiwayatAdmin() && _riwayatState.tokoKode !== 'semua') count += 1;
+  if (_riwayatState.sortBy !== 'waktu_desc') count += 1;
+  return count;
+}
+
+// ============================================================================
+// STRUKTUR DOM & MODAL RIWAYAT (RESPONSIF LAPTOP / TABLET / HP)
+// ============================================================================
+function _ensureRiwayatModalsExist() {
+  if (!document.getElementById('modal-riwayat-date')) {
+    const dateModal = document.createElement('div');
+    dateModal.id = 'modal-riwayat-date';
+    dateModal.className = 'hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm items-end sm:items-center justify-center p-0 sm:p-4';
+    dateModal.onclick = (e) => { if (e.target === dateModal) closeDateModal(); };
+    dateModal.innerHTML = [
+      '<div class="w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 overflow-hidden">',
+      '  <div class="flex items-center justify-between px-5 py-4 border-b border-slate-100">',
+      '    <h3 class="text-sm font-black text-slate-800 flex items-center gap-2"><i data-lucide="calendar" class="w-4 h-4 text-blue-600"></i> Pilih Periode Waktu</h3>',
+      '    <button type="button" onclick="closeDateModal()" class="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700"><i data-lucide="x" class="w-4 h-4"></i></button>',
+      '  </div>',
+      '  <div class="p-5 space-y-4">',
+      '    <div class="grid grid-cols-2 sm:grid-cols-3 gap-2">',
+      '      <button type="button" onclick="applyQuickDatePreset(\'hari_ini\')" class="py-2.5 px-3 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 transition-all">Hari Ini</button>',
+      '      <button type="button" onclick="applyQuickDatePreset(\'kemarin\')" class="py-2.5 px-3 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 transition-all">Kemarin</button>',
+      '      <button type="button" onclick="applyQuickDatePreset(\'7_hari\')" class="py-2.5 px-3 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 transition-all">7 Hari</button>',
+      '      <button type="button" onclick="applyQuickDatePreset(\'bulan_ini\')" class="py-2.5 px-3 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 transition-all">Bulan Ini</button>',
+      '      <button type="button" onclick="applyQuickDatePreset(\'bulan_lalu\')" class="py-2.5 px-3 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-blue-50 hover:border-blue-300 hover:text-blue-700 transition-all">Bulan Lalu</button>',
+      '      <button type="button" onclick="applyQuickDatePreset(\'semua\')" class="py-2.5 px-3 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-amber-50 hover:border-amber-300 hover:text-amber-700 transition-all">Semua</button>',
+      '    </div>',
+      '    <div class="pt-3 border-t border-slate-100 space-y-3">',
+      '      <p class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Rentang Tanggal Kustom</p>',
+      '      <div class="grid grid-cols-2 gap-3">',
+      '        <div>',
+      '          <label for="rw-date-start" class="block text-[10px] font-bold text-slate-500 mb-1">Dari Tanggal</label>',
+      '          <input type="date" id="rw-date-start" class="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500">',
+      '        </div>',
+      '        <div>',
+      '          <label for="rw-date-end" class="block text-[10px] font-bold text-slate-500 mb-1">Sampai Tanggal</label>',
+      '          <input type="date" id="rw-date-end" class="w-full px-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500">',
+      '        </div>',
+      '      </div>',
+      '      <button type="button" onclick="applyCustomDateRange()" class="w-full py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black shadow-lg shadow-blue-500/20 active:scale-95 transition-all">Terapkan Rentang Kustom</button>',
+      '    </div>',
+      '  </div>',
+      '</div>'
+    ].join('\n');
+    document.body.appendChild(dateModal);
+  }
+
+  if (!document.getElementById('modal-riwayat-filter')) {
+    const filterModal = document.createElement('div');
+    filterModal.id = 'modal-riwayat-filter';
+    filterModal.className = 'hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm items-end sm:items-center justify-center p-0 sm:p-4';
+    filterModal.onclick = (e) => { if (e.target === filterModal) closeAdvancedFilter(); };
+    filterModal.innerHTML = [
+      '<div class="w-full sm:max-w-lg max-h-[90vh] bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden">',
+      '  <div class="flex items-center justify-between px-5 py-4 border-b border-slate-100 shrink-0">',
+      '    <h3 class="text-sm font-black text-slate-800 flex items-center gap-2"><i data-lucide="sliders-horizontal" class="w-4 h-4 text-blue-600"></i> Filter Lanjutan</h3>',
+      '    <button type="button" onclick="closeAdvancedFilter()" class="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700"><i data-lucide="x" class="w-4 h-4"></i></button>',
+      '  </div>',
+      '  <div id="rw-adv-filter-body" class="p-5 overflow-y-auto custom-scrollbar space-y-4 flex-1"></div>',
+      '  <div class="px-5 py-3.5 border-t border-slate-100 bg-slate-50 flex gap-2 shrink-0">',
+      '    <button type="button" onclick="resetAdvancedFilter()" class="px-4 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 text-xs font-bold">Reset Filter</button>',
+      '    <button type="button" onclick="applyAdvancedFilter()" class="flex-1 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-black shadow-lg shadow-blue-500/20 active:scale-95 transition-all">Terapkan Filter</button>',
+      '  </div>',
+      '</div>'
+    ].join('\n');
+    document.body.appendChild(filterModal);
+  }
+
+  if (!document.getElementById('modal-riwayat-detail')) {
+    const detailModal = document.createElement('div');
+    detailModal.id = 'modal-riwayat-detail';
+    detailModal.className = 'hidden fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm items-end sm:items-center justify-center p-0 sm:p-4';
+    detailModal.onclick = (e) => { if (e.target === detailModal && typeof window.closeRiwayatDetail === 'function') window.closeRiwayatDetail(); };
+    detailModal.innerHTML = [
+      '<div class="w-full sm:max-w-xl max-h-[92vh] bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden">',
+      '  <div class="flex items-center justify-between px-5 py-4 border-b border-slate-100 shrink-0">',
+      '    <h3 class="text-sm font-black text-slate-800 flex items-center gap-2"><i data-lucide="receipt" class="w-4 h-4 text-blue-600"></i> Detail Transaksi</h3>',
+      '    <button type="button" onclick="if (typeof closeRiwayatDetail === \'function\') closeRiwayatDetail()" class="p-1.5 rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700"><i data-lucide="x" class="w-4 h-4"></i></button>',
+      '  </div>',
+      '  <div id="rw-detail-body" class="p-5 overflow-y-auto custom-scrollbar space-y-4 flex-1"></div>',
+      '  <div id="rw-detail-actions" class="px-5 py-3.5 border-t border-slate-100 bg-slate-50 shrink-0"></div>',
+      '</div>'
+    ].join('\n');
+    document.body.appendChild(detailModal);
+  }
+}
+
+function initRiwayatStructure(options = {}) {
+  const container = document.getElementById('menu-container');
+  if (!container) return;
+
+  _ensureDefaultPeriodInitialized();
+  _ensureRiwayatModalsExist();
+
+  const shop = _getRiwayatShopObj();
+  const titleText = _getRingkasTitle();
+  const subText = _isRiwayatAdmin()
+    ? 'Pantau seluruh transaksi, omset, revisi & rekap barang'
+    : (shop?.alamat || 'Pantau transaksi, omset & rekap harian');
+
+  const modes = [
+    { key: 'normal', label: 'Normal', icon: 'list' },
+    { key: 'ringkasan', label: 'Ringkasan', icon: 'pie-chart' },
+    { key: 'omset', label: 'Omset', icon: 'trending-up' },
+    { key: 'rincian', label: 'Rincian Lengkap', icon: 'file-text' },
+    { key: 'rekapan', label: 'Rekapan Penjualan', icon: 'package' }
+  ];
+
+  const modeTabsHtml = modes.map((m) => {
+    const active = _riwayatState.viewMode === m.key;
+    return [
+      `<button type="button" data-rw-mode="${m.key}" onclick="setFilter('viewMode', '${m.key}')"`,
+      `  class="rw-mode-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all shrink-0 ${active ? 'bg-slate-900 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">`,
+      `  <i data-lucide="${m.icon}" class="w-3.5 h-3.5"></i>`,
+      `  <span>${escapeHtml(m.label)}</span>`,
+      '</button>'
+    ].join('\n');
+  }).join('\n');
+
+  container.innerHTML = [
+    '<div id="section-riwayat" class="space-y-4">',
+    '  <!-- HEADER -->',
+    '  <div class="modern-card p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">',
+    '    <div class="min-w-0">',
+    `      <h2 id="rw-header-title" class="text-base sm:text-lg font-black text-slate-800 flex items-center gap-2"><i data-lucide="history" class="w-5 h-5 text-blue-600 shrink-0"></i><span class="truncate">${escapeHtml(titleText)}</span></h2>`,
+    `      <p class="text-xs text-slate-500 mt-0.5 truncate">${escapeHtml(subText)}</p>`,
+    '    </div>',
+    '    <div class="flex items-center gap-2 shrink-0">',
+    '      <button type="button" onclick="if (typeof downloadExcel === \'function\') downloadExcel()" id="btn-rw-export" class="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold transition-all active:scale-95" title="Ekspor Excel">',
+    '        <i data-lucide="download" class="w-3.5 h-3.5"></i><span>Ekspor</span>',
+    '      </button>',
+    '      <button type="button" onclick="fetchTransactions({ force: true, showLoading: true })" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 hover:bg-blue-50 text-slate-700 hover:text-blue-700 border border-slate-200 text-xs font-bold transition-all active:scale-95">',
+    '        <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">Segarkan</span>',
+    '      </button>',
+    '    </div>',
+    '  </div>',
+    '',
+    '  <!-- KPI RINGKAS -->',
+    '  <div id="riwayat-kpi-strip" class="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3"></div>',
+    '',
+    '  <!-- TOOLBAR PENCARIAN, TANGGAL, FILTER & REVISI -->',
+    '  <div class="modern-card p-3 sm:p-4 space-y-3">',
+    '    <div class="flex flex-col lg:flex-row gap-2.5">',
+    '      <div class="relative flex-1 min-w-0">',
+    '        <i data-lucide="search" class="absolute left-3 top-3 w-4 h-4 text-slate-400"></i>',
+    `        <input type="text" id="rw-search-input" value="${escapeAttr(_riwayatState.search)}" oninput="onRiwayatSearchInput(this.value)" placeholder="Cari pelanggan, keterangan, barang, ID, atau metode..." class="w-full pl-9 pr-8 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm outline-none focus:ring-2 focus:ring-blue-500">`,
+    `        <button type="button" id="rw-search-clear" onclick="onRiwayatSearchClear()" class="${_riwayatState.search ? '' : 'hidden'} absolute right-2.5 top-2.5 text-slate-400 hover:text-red-500"><i data-lucide="x" class="w-4 h-4"></i></button>`,
+    '      </div>',
+    '      <div class="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">',
+    '        <div class="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 overflow-hidden">',
+    '          <button type="button" onclick="shiftMonth(-1)" title="Bulan Sebelumnya" class="px-2.5 py-2.5 hover:bg-slate-200 text-slate-600 transition-colors"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>',
+    `          <button type="button" onclick="openDateModal()" id="rw-period-btn" class="px-2.5 sm:px-3 py-2 text-xs font-extrabold text-slate-700 hover:text-blue-700 whitespace-nowrap flex items-center gap-1.5"><i data-lucide="calendar" class="w-3.5 h-3.5 text-blue-600"></i><span id="rw-period-label">${escapeHtml(_getPeriodChipLabel())}</span></button>`,
+    '          <button type="button" onclick="shiftMonth(1)" title="Bulan Berikutnya" class="px-2.5 py-2.5 hover:bg-slate-200 text-slate-600 transition-colors"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>',
+    '        </div>',
+    '        <button type="button" onclick="openAdvancedFilter()" class="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 transition-all active:scale-95">',
+    '          <i data-lucide="sliders-horizontal" class="w-3.5 h-3.5"></i>',
+    '          <span>Filter</span>',
+    '          <span id="rw-filter-count-badge" class="hidden px-1.5 py-0.5 rounded-full bg-blue-600 text-white text-[9px] font-black">0</span>',
+    '        </button>',
+    '        <button type="button" id="btn-filter-revisi" onclick="setFilter(\'onlyRevisi\', !_riwayatState.onlyRevisi)" class="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-bold transition-all active:scale-95 bg-white border-slate-200 text-slate-700 hover:bg-amber-50">',
+    '          <i data-lucide="flag" class="w-3.5 h-3.5"></i>',
+    '          <span class="hidden sm:inline">Revisi</span>',
+    '          <span id="revisi-badge-count" class="hidden px-1.5 py-0.5 rounded-full bg-rose-500 text-white text-[9px] font-black">0</span>',
+    '        </button>',
+    '      </div>',
+    '    </div>',
+    '',
+    '    <!-- TAB MODE TAMPILAN -->',
+    `    <div class="flex items-center gap-1.5 overflow-x-auto custom-scrollbar pb-0.5">${modeTabsHtml}</div>`,
+    '',
+    '    <!-- ACTIVE FILTER CHIPS -->',
+    '    <div id="riwayat-active-chips" class="hidden flex flex-wrap items-center gap-1.5 pt-1 border-t border-slate-100"></div>',
+    '  </div>',
+    '',
+    '  <!-- TOOLTIP KATEGORI DARI RINGKASAN -->',
+    '  <div id="riwayat-category-tooltip" class="hidden"></div>',
+    '',
+    '  <!-- KONTEN UTAMA RIWAYAT -->',
+    '  <div id="riwayat-list-container" class="space-y-3"></div>',
+    '',
+    '  <!-- PAGINASI -->',
+    '  <div id="riwayat-pagination-container"></div>',
+    '</div>'
+  ].join('\n');
+
+  _riwayatInitDone = true;
+  _syncRiwayatToolbarState();
+  if (typeof refreshIcons === 'function') refreshIcons(container);
+
+  if (options.autoFetch !== false) {
+    const stale = !_riwayatState.lastFetchedAt || (Date.now() - _riwayatState.lastFetchedAt > 120000);
+    if (!_riwayatState.allRows.length || stale || options.forceFetch) {
+      fetchTransactions({ showLoading: !_riwayatState.allRows.length, force: Boolean(options.forceFetch) });
+    } else {
+      _applyFiltersAndRender();
+    }
+  }
+}
+
+// ============================================================================
+// FETCH TRANSAKSI CHUNKING 1.000 BARIS (BEBAS BATAS SUPABASE)
+// ============================================================================
+async function fetchTransactions(options = {}) {
+  if (!supabaseClient) {
+    if (typeof toast === 'function') toast('error', 'Perangkat sedang offline. Tidak bisa memuat riwayat.');
+    return _riwayatState.allRows;
+  }
+
+  _ensureDefaultPeriodInitialized();
+
+  // Pengaman keras: maks 200 baris per tarikan RPC, maks 5000 baris total per muatan
+  const RPC_BATCH_SIZE = 200;
+  const MAX_TOTAL_ROWS = 5000;
+  const limitRaw = (typeof getSetting === 'function') ? getSetting('ui_config.chunk_fetch_limit', 1000) : 1000;
+  const fallbackChunkSize = Math.max(100, Math.min(1000, Number(limitRaw) || 1000));
+
+  const useAllRange = (_riwayatState.period === 'semua');
+  const isoRange = useAllRange
+    ? { startIso: null, endIso: null }
+    : _buildIsoRangeFromDateKeys(_riwayatState.dateStart, _riwayatState.dateEnd);
+
+  // Siapkan parameter filter server-side untuk RPC get_riwayat_transaksi
+  const isAdmin = (typeof _isRiwayatAdmin === 'function') ? _isRiwayatAdmin() : false;
+  const shopObj = (typeof _getRiwayatShopObj === 'function') ? _getRiwayatShopObj() : null;
+  const rawToko = String(_riwayatState.tokoKode ?? (!isAdmin ? (shopObj?.kode || '') : '')).trim().toLowerCase();
+  const pToko = (!rawToko || rawToko === 'semua' || rawToko === 'all' || isAdmin) ? null : rawToko;
+
+  const selCats = Array.isArray(_riwayatState.categories) ? _riwayatState.categories.filter(Boolean) : [];
+  const pKategori = (selCats.length === 1) ? String(selCats[0]).trim() : null;
+
+  const selMethods = Array.isArray(_riwayatState.methods) ? _riwayatState.methods.filter(Boolean) : [];
+  const pMetode = (selMethods.length === 1) ? String(selMethods[0]).trim() : null;
+
+  const pSearch = String(_riwayatState.search || '').trim() || null;
+  if (typeof _riwayatState.showDeleted !== 'boolean') _riwayatState.showDeleted = false;
+  const pShowDeleted = _riwayatState.showDeleted;
+  const pOnlyRevisi = Boolean(_riwayatState.onlyRevisi);
+
+  if (options.showLoading && typeof showLoading === 'function') {
+    showLoading('Memuat riwayat transaksi...');
+  }
+  _riwayatState.isFetching = true;
+
+  let collected = [];
+  let truncatedByGuard = false;
+  let usedRpc = false;
+
+  try {
+    // 1. Jalur utama: RPC get_riwayat_transaksi (filter di Supabase + JOIN piutang + paginasi aman)
+    let offset = 0;
+    let rpcMissing = false;
+
+    while (collected.length < MAX_TOTAL_ROWS) {
+      const remaining = MAX_TOTAL_ROWS - collected.length;
+      const batchLimit = Math.min(RPC_BATCH_SIZE, remaining);
+
+      const normIso = (v) => {
+        if (!v) return null;
+        const d = new Date(v);
+        return Number.isNaN(d.getTime()) ? String(v) : d.toISOString();
+      };
+      const rpcParams = {
+        p_start:        normIso(isoRange.startIso),
+        p_end:          normIso(isoRange.endIso),
+        p_kategori:     pKategori,
+        p_metode:       pMetode,
+        p_search:       pSearch,
+        p_toko_kode:    pToko,
+        p_show_deleted: Boolean(pShowDeleted),
+        p_only_revisi:  Boolean(pOnlyRevisi),
+        p_limit:        batchLimit,
+        p_offset:       offset
+      };
+      let { data: rpcRes, error: rpcErr } = await supabaseClient.rpc('get_riwayat_transaksi', rpcParams);
+      if (!rpcErr && typeof rpcRes === 'string') {
+        try { rpcRes = JSON.parse(rpcRes); } catch (_) {}
+      }
+
+      if (rpcErr) {
+        const msg = String(rpcErr.message || '');
+        const code = String(rpcErr.code || '').toUpperCase();
+        if (code === 'PGRST202' || /could not find the function.*get_riwayat_transaksi/i.test(msg)) {
+          rpcMissing = true;
+          break;
+        }
+        console.error('[riwayat] Gagal RPC get_riwayat_transaksi:', rpcErr);
+        if (!options.silent && typeof toast === 'function') {
+          toast('error', `Gagal memuat riwayat: ${rpcErr.message}`);
+        }
+        break;
+      }
+
+      usedRpc = true;
+      if (offset === 0 && rpcRes && typeof rpcRes === 'object') {
+        _riwayatState.serverTotalCount = Number(rpcRes.total_count ?? 0);
+        _riwayatState.serverSumMasuk   = Number(rpcRes.sum_masuk ?? 0);
+        _riwayatState.serverSumKeluar  = Number(rpcRes.sum_keluar ?? 0);
+      }
+      const rows = Array.isArray(rpcRes?.rows) ? rpcRes.rows : [];
+      if (rows.length === 0) {
+        if (offset === 0) {
+          console.warn('[riwayat] RPC 0 rows:', { rpcParams, total_count: rpcRes?.total_count, has_more: rpcRes?.has_more });
+        }
+        break;
+      }
+
+      collected = collected.concat(rows);
+      offset += rows.length;
+
+      const hasMore = Boolean(rpcRes?.has_more);
+      if (!hasMore) break;
+      if (collected.length >= MAX_TOTAL_ROWS) {
+        truncatedByGuard = true;
+        break;
+      }
+    }
+
+    // 2. Jalur cadangan jika RPC belum dipasang di Supabase (tetap pakai batas aman MAX_TOTAL_ROWS)
+    if (rpcMissing && !usedRpc) {
+      let from = 0;
+      collected = [];
+      while (collected.length < MAX_TOTAL_ROWS) {
+        const remaining = MAX_TOTAL_ROWS - collected.length;
+        const size = Math.min(fallbackChunkSize, remaining);
+        let query = supabaseClient
+          .from('transaksi')
+          .select('*')
+          .order('waktu', { ascending: false })
+          .range(from, from + size - 1);
+
+        if (isoRange.startIso) query = query.gte('waktu', isoRange.startIso);
+        if (isoRange.endIso) query = query.lte('waktu', isoRange.endIso);
+
+        const { data, error } = await query;
+        if (error) {
+          console.error('[riwayat] Gagal fetch transaksi (fallback):', error);
+          if (!options.silent && typeof toast === 'function') {
+            toast('error', `Gagal memuat riwayat: ${error.message}`);
+          }
+          break;
+        }
+        if (!Array.isArray(data) || data.length === 0) break;
+        collected = collected.concat(data);
+        if (data.length < size) break;
+        from += size;
+        if (collected.length >= MAX_TOTAL_ROWS) {
+          truncatedByGuard = true;
+          break;
+        }
+      }
+    }
+
+    // Sinkronkan data _piutang dari RPC ke cache agar detail modal & badge langsung akurat
+    if (typeof _rw2GetPiutangCache === 'function') {
+      const pCache = _rw2GetPiutangCache();
+      for (const r of collected) {
+        if (r && r.id && Object.prototype.hasOwnProperty.call(r, '_piutang')) {
+          pCache.set(String(r.id), r._piutang || null);
+        }
+      }
+    }
+
+    if (truncatedByGuard && !options.silent && typeof toast === 'function') {
+      toast('warning', `Dibatasi maks ${MAX_TOTAL_ROWS.toLocaleString('id-ID')} transaksi. Persempit rentang tanggal agar lebih akurat.`);
+    }
+
+    _riwayatState.allRows = collected;
+    _riwayatState.cacheCoversAll = useAllRange && !pKategori && !pMetode && !pSearch && !pOnlyRevisi && !truncatedByGuard;
+    _riwayatState.cacheStartIso = isoRange.startIso;
+    _riwayatState.cacheEndIso = isoRange.endIso;
+    _riwayatState.lastFetchedAt = Date.now();
+    _riwayatState.hasMoreServer = Boolean(truncatedByGuard || ((Number(_riwayatState.serverTotalCount) || 0) > collected.length));
+
+    // Sinkronkan alias global agar modul lain (ekspor Excel, nota, dashboard) dapat memakai
+    window.allTransactions = collected;
+    window.riwayatData = collected;
+
+    updateRevisiBadge();
+    _applyFiltersAndRender();
+    return collected;
+  } finally {
+    _riwayatState.isFetching = false;
+    if (options.showLoading && typeof hideLoading === 'function') {
+      hideLoading();
+    }
+  }
+}
+
+// ============================================================================
+// FILTERING CLIENT-SIDE (TERMASUK hidden_keywords_non_admin)
+// ============================================================================
+function _rowMatchesCategory(row, selectedCats, normalizedMaster) {
+  if (!selectedCats.length) return true;
+  const rowKat = String(row?.kategori || '').trim().toUpperCase();
+  const rowTipe = String(row?.tipe || '').trim().toUpperCase();
+
+  return selectedCats.some((sel) => {
+    const def = normalizedMaster.find((m) => m.value === sel);
+    const matchTokens = def ? def.match : [sel];
+    return matchTokens.some((tok) => rowKat === tok || rowTipe === tok || rowKat.includes(tok));
+  });
+}
+
+function _applyFiltersAndRender() {
+  const hiddenKeywords = _getHiddenKeywordsNonAdmin();
+  const normCats = _getNormalizedFilterCategories();
+  const qLower = String(_riwayatState.search || '').trim().toLowerCase();
+  const useDateFilter = _riwayatState.period !== 'semua';
+
+  let rows = (_riwayatState.allRows || []).filter((row) => {
+    if (!row) return false;
+
+    // 1. Filter kata sensitif khusus non-admin dari DB (hidden_keywords_non_admin)
+    if (!_isRiwayatAdmin() && _isHiddenForNonAdmin(row, hiddenKeywords)) {
+      return false;
+    }
+
+    // 2. Rentang tanggal lokal (WITA)
+    if (useDateFilter) {
+      const dKey = _toLocalDateKey(row.waktu);
+      if (_riwayatState.dateStart && dKey < _riwayatState.dateStart) return false;
+      if (_riwayatState.dateEnd && dKey > _riwayatState.dateEnd) return false;
+    }
+
+    // 3. Filter cabang (admin saja)
+    if (_isRiwayatAdmin() && _riwayatState.tokoKode !== 'semua') {
+      const branchKode = _getTrxBranchKode(row);
+      const wantKode = String(_riwayatState.tokoKode).toLowerCase();
+      if (branchKode && branchKode !== wantKode) return false;
+      if (!branchKode && !String(_getTrxPelanggan(row)).toLowerCase().includes(wantKode)) return false;
+    }
+
+    // 4. Filter kategori dari getFilterCategories()
+    if (!_rowMatchesCategory(row, _riwayatState.categories, normCats)) {
+      return false;
+    }
+
+    // 5. Filter metode pembayaran dari getPaymentMethods()
+    if (_riwayatState.methods.length > 0) {
+      const rowMethod = String(row.metode || '').trim().toLowerCase();
+      if (!_riwayatState.methods.includes(rowMethod)) return false;
+    }
+
+    // 6. Filter arus dana masuk / keluar
+    const masuk = Number(row.masuk || 0);
+    const keluar = Number(row.keluar || 0);
+    if (_riwayatState.tipe === 'masuk' && masuk <= 0) return false;
+    if (_riwayatState.tipe === 'keluar' && keluar <= 0) return false;
+
+    // 7. Filter revisi aktif
+    if (_riwayatState.onlyRevisi && !_hasPendingRevisi(row)) return false;
+
+    // 8. Filter piutang/sisa
+    if (_riwayatState.onlyPiutang) {
+      const detail = _parseTrxDetailJson(row);
+      const sisa = Number(detail?.sisa ?? 0);
+      if (sisa <= 0) return false;
+    }
+
+    // 9. Pencarian bebas (ID, pelanggan, keterangan, metode, item detail_json)
+    if (qLower) {
+      const itemsText = _parseTrxDetailItems(row).map((it) => `${it.nama || it.nama_barang || ''}`).join(' ');
+      const hay = [
+        row.id,
+        row.subjek,
+        row.nama_pelanggan,
+        row.kategori,
+        row.tipe,
+        row.metode,
+        _getDisplayMethodLabel(row.metode, false),
+        row.keterangan,
+        row.catatan_revisi,
+        itemsText
+      ].join(' ').toLowerCase();
+      if (!hay.includes(qLower)) return false;
+    }
+
+    return true;
+  });
+
+  // Pengurutan
+  rows = rows.slice().sort((a, b) => {
+    if (_riwayatState.sortBy === 'waktu_asc') {
+      return new Date(a.waktu || 0).getTime() - new Date(b.waktu || 0).getTime();
+    }
+    if (_riwayatState.sortBy === 'nominal_desc') {
+      const na = Math.max(Number(a.masuk || 0), Number(a.keluar || 0));
+      const nb = Math.max(Number(b.masuk || 0), Number(b.keluar || 0));
+      return nb - na;
+    }
+    return new Date(b.waktu || 0).getTime() - new Date(a.waktu || 0).getTime();
+  });
+
+  _riwayatState.filteredRows = rows;
+  window.filteredTransactions = rows;
+
+  const totalPages = Math.max(1, Math.ceil(rows.length / _riwayatState.pageSize));
+  if (_riwayatState.page > totalPages) _riwayatState.page = totalPages;
+  if (_riwayatState.page < 1) _riwayatState.page = 1;
+
+  _syncRiwayatToolbarState();
+  updateRevisiBadge();
+
+  if (typeof window.renderRiwayat === 'function') {
+    window.renderRiwayat();
+  }
+}
+
+function _isRangeCoveredByCache(targetPeriod, targetStart, targetEnd) {
+  if (_riwayatState.cacheCoversAll && _riwayatState.lastFetchedAt > 0) return true;
+  if (targetPeriod === 'semua') return false;
+  if (!_riwayatState.cacheStartIso || !_riwayatState.cacheEndIso) return false;
+  const req = _buildIsoRangeFromDateKeys(targetStart, targetEnd);
+  const cStart = new Date(_riwayatState.cacheStartIso).getTime();
+  const cEnd = new Date(_riwayatState.cacheEndIso).getTime();
+  const rStart = new Date(req.startIso).getTime();
+  const rEnd = new Date(req.endIso).getTime();
+  return rStart >= cStart && rEnd <= cEnd;
+}
+
+// ============================================================================
+// SET FILTER & SMART FETCH
+// ============================================================================
+async function setFilter(keyOrPatch, value = undefined, options = {}) {
+  const prevPeriod = _riwayatState.period;
+  const prevStart = _riwayatState.dateStart;
+  const prevEnd = _riwayatState.dateEnd;
+
+  const patch = (keyOrPatch && typeof keyOrPatch === 'object')
+    ? keyOrPatch
+    : { [keyOrPatch]: value };
+
+  Object.keys(patch).forEach((k) => {
+    if (Object.prototype.hasOwnProperty.call(_riwayatState, k)) {
+      _riwayatState[k] = patch[k];
+    }
+  });
+
+  // Reset halaman ke 1 saat kriteria filter berubah (kecuali saat pindah halaman)
+  if (!Object.prototype.hasOwnProperty.call(patch, 'page')) {
+    _riwayatState.page = 1;
+  }
+
+  // Jika user keluar dari filter kategori spesifik, bersihkan info tooltip aktif
+  if (Object.prototype.hasOwnProperty.call(patch, 'categories') && (!Array.isArray(_riwayatState.categories) || !_riwayatState.categories.length)) {
+    _riwayatState.tooltipCategory = '';
+  }
+
+  const dateChanged = (
+    prevPeriod !== _riwayatState.period ||
+    prevStart !== _riwayatState.dateStart ||
+    prevEnd !== _riwayatState.dateEnd
+  );
+
+  const mustFetchAll = (_riwayatState.period === 'semua' && prevPeriod !== 'semua');
+  if (options.forceFetch || mustFetchAll || (dateChanged && !_isRangeCoveredByCache(_riwayatState.period, _riwayatState.dateStart, _riwayatState.dateEnd))) {
+    await fetchTransactions({ showLoading: true, force: Boolean(options.forceFetch) });
+    return;
+  }
+
+  _applyFiltersAndRender();
+}
+
+function onRiwayatSearchInput(val) {
+  const clearBtn = document.getElementById('rw-search-clear');
+  if (clearBtn) clearBtn.classList.toggle('hidden', !String(val || '').trim());
+
+  if (_riwayatSearchTimer) clearTimeout(_riwayatSearchTimer);
+  _riwayatSearchTimer = setTimeout(() => {
+    setFilter('search', String(val || ''));
+  }, 180);
+}
+
+function onRiwayatSearchClear() {
+  const input = document.getElementById('rw-search-input');
+  if (input) input.value = '';
+  const clearBtn = document.getElementById('rw-search-clear');
+  if (clearBtn) clearBtn.classList.add('hidden');
+  setFilter('search', '');
+}
+
+// ============================================================================
+// SYNC TOOLBAR, ACTIVE CHIPS, BADGE REVISI & TOOLTIP KATEGORI
+// ============================================================================
+function _syncRiwayatToolbarState() {
+  const periodLabel = document.getElementById('rw-period-label');
+  if (periodLabel) periodLabel.textContent = _getPeriodChipLabel();
+
+  const headerTitle = document.getElementById('rw-header-title');
+  if (headerTitle) {
+    const span = headerTitle.querySelector('span');
+    if (span) span.textContent = _getRingkasTitle();
+  }
+
+  document.querySelectorAll('.rw-mode-btn').forEach((btn) => {
+    const isAct = btn.getAttribute('data-rw-mode') === _riwayatState.viewMode;
+    btn.className = `rw-mode-btn inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition-all shrink-0 ${isAct ? 'bg-slate-900 text-white shadow-sm' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`;
+  });
+
+  const filterBadge = document.getElementById('rw-filter-count-badge');
+  const filterCount = _countActiveAdvancedFilters();
+  if (filterBadge) {
+    filterBadge.textContent = String(filterCount);
+    filterBadge.classList.toggle('hidden', filterCount <= 0);
+  }
+
+  const revBtn = document.getElementById('btn-filter-revisi');
+  if (revBtn) {
+    revBtn.className = _riwayatState.onlyRevisi
+      ? 'inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-bold transition-all active:scale-95 bg-rose-600 border-rose-600 text-white shadow-sm'
+      : 'inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl border text-xs font-bold transition-all active:scale-95 bg-white border-slate-200 text-slate-700 hover:bg-amber-50';
+  }
+
+  _renderActiveFilterChips();
+  _renderCategoryTooltipBanner();
+}
+
+function _renderActiveFilterChips() {
+  const wrap = document.getElementById('riwayat-active-chips');
+  if (!wrap) return;
+
+  const chips = [];
+  const normCats = _getNormalizedFilterCategories();
+
+  _riwayatState.categories.forEach((cat) => {
+    const found = normCats.find((c) => c.value === cat);
+    chips.push(`<button type="button" onclick="setFilter('categories', _riwayatState.categories.filter((x) => x !== '${escapeAttr(cat)}'))" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-bold hover:bg-blue-100"><span>Kategori: ${escapeHtml(found?.label || cat)}</span><i data-lucide="x" class="w-3 h-3"></i></button>`);
+  });
+
+  _riwayatState.methods.forEach((m) => {
+    chips.push(`<button type="button" onclick="setFilter('methods', _riwayatState.methods.filter((x) => x !== '${escapeAttr(m)}'))" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-bold hover:bg-emerald-100"><span>Metode: ${escapeHtml(_getDisplayMethodLabel(m, true))}</span><i data-lucide="x" class="w-3 h-3"></i></button>`);
+  });
+
+  if (_riwayatState.tipe !== 'semua') {
+    chips.push(`<button type="button" onclick="setFilter('tipe', 'semua')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-bold"><span>Arus: ${escapeHtml(_riwayatState.tipe.toUpperCase())}</span><i data-lucide="x" class="w-3 h-3"></i></button>`);
+  }
+  if (_riwayatState.onlyRevisi) {
+    chips.push(`<button type="button" onclick="setFilter('onlyRevisi', false)" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-[10px] font-bold"><span>Revisi Aktif</span><i data-lucide="x" class="w-3 h-3"></i></button>`);
+  }
+  if (_riwayatState.onlyPiutang) {
+    chips.push(`<button type="button" onclick="setFilter('onlyPiutang', false)" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold"><span>Ada Piutang/Sisa</span><i data-lucide="x" class="w-3 h-3"></i></button>`);
+  }
+  if (_isRiwayatAdmin() && _riwayatState.tokoKode !== 'semua') {
+    chips.push(`<button type="button" onclick="setFilter('tokoKode', 'semua')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-bold"><span>Cabang: ${escapeHtml(_riwayatState.tokoKode.toUpperCase())}</span><i data-lucide="x" class="w-3 h-3"></i></button>`);
+  }
+
+  if (chips.length > 0) {
+    chips.push('<button type="button" onclick="resetAdvancedFilter()" class="px-2 py-1 text-[10px] font-bold text-slate-500 hover:text-red-600 underline">Hapus Semua</button>');
+    wrap.innerHTML = chips.join('\n');
+    wrap.classList.remove('hidden');
+    if (typeof refreshIcons === 'function') refreshIcons(wrap);
+  } else {
+    wrap.innerHTML = '';
+    wrap.classList.add('hidden');
+  }
+}
+
+function updateRevisiBadge() {
+  const hiddenKeywords = _getHiddenKeywordsNonAdmin();
+  const count = (_riwayatState.allRows || []).filter((r) => {
+    if (!r || !_hasPendingRevisi(r)) return false;
+    if (!_isRiwayatAdmin() && _isHiddenForNonAdmin(r, hiddenKeywords)) return false;
+    return true;
+  }).length;
+
+  const badgeTargets = [
+    document.getElementById('revisi-badge-count'),
+    document.getElementById('nav-revisi-badge'),
+    ...Array.from(document.querySelectorAll('[data-revisi-badge]'))
+  ].filter(Boolean);
+
+  badgeTargets.forEach((el) => {
+    el.textContent = count > 99 ? '99+' : String(count);
+    el.classList.toggle('hidden', count <= 0);
+  });
+  return count;
+}
+
+function filterByCategoryFromSummary(categoryName) {
+  const clean = String(categoryName || '').trim().toUpperCase();
+  if (!clean) return;
+  _riwayatState.tooltipCategory = clean;
+  setFilter({
+    categories: [clean],
+    viewMode: 'normal',
+    page: 1
+  });
+  if (typeof toast === 'function') toast('info', `Menampilkan kategori: ${clean}`);
+}
+
+function _renderCategoryTooltipBanner() {
+  const el = document.getElementById('riwayat-category-tooltip');
+  if (!el) return;
+
+  if (_riwayatState.viewMode !== 'ringkasan' || _riwayatState.tooltipDismissed) {
+    el.innerHTML = '';
+    el.classList.add('hidden');
+    return;
+  }
+
+  el.className = 'flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-blue-50 border border-blue-200 text-blue-800 text-xs';
+  el.innerHTML = [
+    '<div class="flex items-center gap-2 min-w-0">',
+    '  <i data-lucide="lightbulb" class="w-4 h-4 text-blue-600 shrink-0"></i>',
+    '  <p class="leading-snug">Tips: Klik salah satu kartu <b>kategori</b> di bawah untuk langsung memfilter daftar transaksi normal.</p>',
+    '</div>',
+    '<button type="button" onclick="dismissCategoryTooltip()" class="px-2.5 py-1 rounded-xl bg-white border border-blue-200 text-[10px] font-bold hover:bg-blue-100 shrink-0">Mengerti</button>'
+  ].join('\n');
+  if (typeof refreshIcons === 'function') refreshIcons(el);
+}
+
+function dismissCategoryTooltip() {
+  _riwayatState.tooltipDismissed = true;
+  try {
+    localStorage.setItem(_RIWAYAT_TOOLTIP_KEY, '1');
+  } catch (_) {}
+  _renderCategoryTooltipBanner();
+}
+
+// ============================================================================
+// DATE MODAL & SHIFT MONTH
+// ============================================================================
+function openDateModal() {
+  _ensureRiwayatModalsExist();
+  const modal = document.getElementById('modal-riwayat-date');
+  if (!modal) return;
+  const sEl = document.getElementById('rw-date-start');
+  const eEl = document.getElementById('rw-date-end');
+  if (sEl) sEl.value = _riwayatState.dateStart || _getTodayDateKey();
+  if (eEl) eEl.value = _riwayatState.dateEnd || _getTodayDateKey();
+  modal.classList.remove('hidden');
+  modal.style.display = 'flex';
+  if (typeof activeModal !== 'undefined') activeModal = 'modal-riwayat-date';
+  if (typeof refreshIcons === 'function') refreshIcons(modal);
+}
+
+function closeDateModal() {
+  const modal = document.getElementById('modal-riwayat-date');
+  if (!modal) return;
+  modal.classList.add('hidden');
+  modal.style.display = 'none';
+  if (typeof activeModal !== 'undefined' && activeModal === 'modal-riwayat-date') activeModal = null;
+}
+
+function applyQuickDatePreset(preset) {
+  const today = _getTodayDateKey();
+  let nextStart = today;
+  let nextEnd = today;
+  let nextMonthKey = today.slice(0, 7);
+
+  if (preset === 'hari_ini') {
+    nextStart = today;
+    nextEnd = today;
+  } else if (preset === 'kemarin') {
+    const y = _addDaysToDateKey(today, -1);
+    nextStart = y;
+    nextEnd = y;
+    nextMonthKey = y.slice(0, 7);
+  } else if (preset === '7_hari') {
+    nextStart = _addDaysToDateKey(today, -6);
+    nextEnd = today;
+  } else if (preset === 'bulan_ini') {
+    const r = _getMonthRangeKeys(today.slice(0, 7));
+    nextStart = r.start;
+    nextEnd = r.end;
+    nextMonthKey = r.monthKey;
+  } else if (preset === 'bulan_lalu') {
+    const [y, m] = today.slice(0, 7).split('-').map(Number);
+    const prevDate = new Date(Date.UTC(y, m - 2, 1));
+    const prevKey = `${prevDate.getUTCFullYear()}-${String(prevDate.getUTCMonth() + 1).padStart(2, '0')}`;
+    const r = _getMonthRangeKeys(prevKey);
+    nextStart = r.start;
+    nextEnd = r.end;
+    nextMonthKey = r.monthKey;
+  } else if (preset === 'semua') {
+    nextStart = null;
+    nextEnd = null;
+    nextMonthKey = null;
+  }
+
+  closeDateModal();
+  setFilter({
+    period: preset,
+    monthKey: nextMonthKey,
+    dateStart: nextStart,
+    dateEnd: nextEnd
+  }, undefined, { forceFetch: preset === 'semua' });
+}
+
+function applyCustomDateRange() {
+  const s = String(document.getElementById('rw-date-start')?.value || '').trim();
+  const e = String(document.getElementById('rw-date-end')?.value || '').trim();
+  if (!s || !e) {
+    if (typeof toast === 'function') toast('warning', 'Pilih tanggal awal dan tanggal akhir.');
+    return;
+  }
+  const startKey = s <= e ? s : e;
+  const endKey = s <= e ? e : s;
+  closeDateModal();
+  setFilter({
+    period: 'kustom',
+    monthKey: startKey.slice(0, 7),
+    dateStart: startKey,
+    dateEnd: endKey
+  });
+}
+
+function shiftMonth(delta) {
+  _ensureDefaultPeriodInitialized();
+  const baseKey = _riwayatState.monthKey || _getTodayDateKey().slice(0, 7);
+  const [year, month] = baseKey.split('-').map(Number);
+  const target = new Date(Date.UTC(year, (month - 1) + Number(delta || 0), 1));
+  const nextMonthKey = `${target.getUTCFullYear()}-${String(target.getUTCMonth() + 1).padStart(2, '0')}`;
+  const range = _getMonthRangeKeys(nextMonthKey);
+
+  const thisMonthKey = _getTodayDateKey().slice(0, 7);
+  setFilter({
+    period: nextMonthKey === thisMonthKey ? 'bulan_ini' : 'bulan_lalu',
+    monthKey: range.monthKey,
+    dateStart: range.start,
+    dateEnd: range.end
+  });
+}
+
+// ============================================================================
+// MODAL FILTER LANJUTAN (DINAMIS DARI getFilterCategories & getPaymentMethods)
+// ============================================================================
+function openAdvancedFilter() {
+  _ensureRiwayatModalsExist();
+  const modal = document.getElementById('modal-riwayat-filter');
+  const body = document.getElementById('rw-adv-filter-body');
+  if (!modal || !body) return;
+
+  const categories = _getNormalizedFilterCategories();
+  const methods = _getNormalizedPaymentMethods();
+  const isAdm = _isRiwayatAdmin();
+  const activeShops = (isAdm && typeof getActiveShops === 'function')
+    ? getActiveShops(false)
+    : [];
+
+  const catHtml = categories.length
+    ? categories.map((c) => {
+        const checked = _riwayatState.categories.includes(c.value);
+        return [
+          '<label class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer select-none transition-all hover:bg-slate-50 has-[:checked]:bg-blue-600 has-[:checked]:text-white has-[:checked]:border-blue-600 border-slate-200 text-slate-700">',
+          `  <input type="checkbox" name="rw-adv-cat" value="${escapeAttr(c.value)}" class="sr-only" ${checked ? 'checked' : ''}>`,
+          `  <span>${escapeHtml(c.label)}</span>`,
+          '</label>'
+        ].join('\n');
+      }).join('\n')
+    : '<p class="text-xs text-slate-400">Kategori filter belum dikonfigurasi di database.</p>';
+
+  const metHtml = methods.length
+    ? methods.map((m) => {
+        const val = m.nama_db.toLowerCase();
+        const checked = _riwayatState.methods.includes(val);
+        const lbl = _getDisplayMethodLabel(m.nama_db, false);
+        return [
+          '<label class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-bold cursor-pointer select-none transition-all hover:bg-slate-50 has-[:checked]:bg-emerald-600 has-[:checked]:text-white has-[:checked]:border-emerald-600 border-slate-200 text-slate-700">',
+          `  <input type="checkbox" name="rw-adv-metode" value="${escapeAttr(val)}" class="sr-only" ${checked ? 'checked' : ''}>`,
+          `  <span>${escapeHtml(lbl)}${m.is_aktif ? '' : ' (Nonaktif)'}</span>`,
+          '</label>'
+        ].join('\n');
+      }).join('\n')
+    : '<p class="text-xs text-slate-400">Metode pembayaran belum dikonfigurasi di database.</p>';
+
+  const branchHtml = (isAdm && activeShops.length > 0)
+    ? [
+        '<div class="space-y-2">',
+        '  <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Filter Cabang</label>',
+        '  <select id="rw-adv-toko" class="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500">',
+        `    <option value="semua" ${_riwayatState.tokoKode === 'semua' ? 'selected' : ''}>Semua Cabang</option>`,
+        activeShops.map((s) => `<option value="${escapeAttr(s.kode)}" ${_riwayatState.tokoKode === s.kode ? 'selected' : ''}>${escapeHtml(s.label_tampil)}</option>`).join('\n'),
+        '  </select>',
+        '</div>'
+      ].join('\n')
+    : '';
+
+  body.innerHTML = [
+    '<div class="space-y-2">',
+    '  <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Arus Dana</label>',
+    '  <div class="grid grid-cols-3 gap-2">',
+    ['semua', 'masuk', 'keluar'].map((tp) => {
+      const label = tp === 'semua' ? 'Semua' : (tp === 'masuk' ? 'Uang Masuk' : 'Uang Keluar');
+      return `<label class="flex items-center justify-center py-2 px-3 rounded-xl border text-xs font-bold cursor-pointer has-[:checked]:bg-slate-900 has-[:checked]:text-white has-[:checked]:border-slate-900 border-slate-200 text-slate-600"><input type="radio" name="rw-adv-tipe" value="${tp}" class="sr-only" ${_riwayatState.tipe === tp ? 'checked' : ''}>${label}</label>`;
+    }).join('\n'),
+    '  </div>',
+    '</div>',
+    '<div class="space-y-2">',
+    '  <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Kategori Transaksi</label>',
+    `  <div class="flex flex-wrap gap-1.5">${catHtml}</div>`,
+    '</div>',
+    '<div class="space-y-2">',
+    '  <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Metode Pembayaran</label>',
+    `  <div class="flex flex-wrap gap-1.5">${metHtml}</div>`,
+    '</div>',
+    branchHtml,
+    '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">',
+    `  <label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer"><input type="checkbox" id="rw-adv-revisi" class="w-4 h-4 accent-rose-600" ${_riwayatState.onlyRevisi ? 'checked' : ''}><span class="text-xs font-bold text-slate-700">Hanya Revisi Aktif</span></label>`,
+    `  <label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer"><input type="checkbox" id="rw-adv-piutang" class="w-4 h-4 accent-amber-500" ${_riwayatState.onlyPiutang ? 'checked' : ''}><span class="text-xs font-bold text-slate-700">Ada Sisa / Piutang</span></label>`,
+    '</div>',
+    '<div class="space-y-2">',
+    '  <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Urutkan</label>',
+    '  <select id="rw-adv-sort" class="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500">',
+    `    <option value="waktu_desc" ${_riwayatState.sortBy === 'waktu_desc' ? 'selected' : ''}>Terbaru ke Terlama</option>`,
+    `    <option value="waktu_asc" ${_riwayatState.sortBy === 'waktu_asc' ? 'selected' : ''}>Terlama ke Terbaru</option>`,
+    `    <option value="nominal_desc" ${_riwayatState.sortBy === 'nominal_desc' ? 'selected' : ''}>Nominal Terbesar</option>`,
+    '  </select>',
+    '</div>'
+  ].join('\n');
+
+  modal.classList.remove('hidden');
+  modal.style.display = 'flex';
+  if (typeof activeModal !== 'undefined') activeModal = 'modal-riwayat-filter';
+  if (typeof refreshIcons === 'function') refreshIcons(modal);
+}
+
+function closeAdvancedFilter() {
+  const modal = document.getElementById('modal-riwayat-filter');
+  if (!modal) return;
+  modal.classList.add('hidden');
+  modal.style.display = 'none';
+  if (typeof activeModal !== 'undefined' && activeModal === 'modal-riwayat-filter') activeModal = null;
+}
+
+function applyAdvancedFilter() {
+  const categories = Array.from(document.querySelectorAll('input[name="rw-adv-cat"]:checked')).map((el) => el.value);
+  const methods = Array.from(document.querySelectorAll('input[name="rw-adv-metode"]:checked')).map((el) => el.value);
+  const tipe = document.querySelector('input[name="rw-adv-tipe"]:checked')?.value || 'semua';
+  const onlyRevisi = Boolean(document.getElementById('rw-adv-revisi')?.checked);
+  const onlyPiutang = Boolean(document.getElementById('rw-adv-piutang')?.checked);
+  const tokoKode = document.getElementById('rw-adv-toko')?.value || 'semua';
+  const sortBy = document.getElementById('rw-adv-sort')?.value || 'waktu_desc';
+
+  closeAdvancedFilter();
+  setFilter({ categories, methods, tipe, onlyRevisi, onlyPiutang, tokoKode, sortBy });
+}
+
+function resetAdvancedFilter() {
+  closeAdvancedFilter();
+  setFilter({
+    categories: [],
+    methods: [],
+    tipe: 'semua',
+    onlyRevisi: false,
+    onlyPiutang: false,
+    tokoKode: 'semua',
+    sortBy: 'waktu_desc',
+    tooltipCategory: ''
+  });
+}
+
+// === [END_PART_6A] ===
+
+// ============================================================================
+// Bagian 2/2 (Part 6B): renderRiwayat(), KPI Strip, 5 Mode Tampilan,
+// Paginasi, Modal Detail, Nota JPG, Revisi & Soft Delete Admin.
+// ============================================================================
+function _rw2Esc(v) {
+  if (typeof escapeHtml === 'function') return escapeHtml(v);
+  return String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function _rw2Rp(v, prefix = true) {
+  if (typeof formatRupiah === 'function') return formatRupiah(v, prefix);
+  const n = Math.round(Number(v || 0));
+  return (prefix ? 'Rp ' : '') + n.toLocaleString('id-ID');
+}
+function _rw2IsDeleted(row) {
+  return String(row?.kategori || '').trim().toUpperCase() === 'DIHAPUS';
+}
+function _rw2IsTransfer(row) {
+  const kat = String(row?.kategori || '').toUpperCase();
+  const tp = String(row?.tipe || '').toUpperCase();
+  return kat.includes('TRANSFER') || kat.includes('PINDAH') || tp === 'TRANSFER';
+}
+function _rw2RowIdxById(idOrRow) {
+  const rows = _riwayatState.filteredRows || [];
+  if (idOrRow && typeof idOrRow === 'object') return rows.indexOf(idOrRow);
+  return rows.findIndex((r) => String(r?.id ?? '') === String(idOrRow ?? ''));
+}
+
+function _rw2RenderKpiStrip(rows) {
+  const el = document.getElementById('riwayat-kpi-strip');
+  if (!el) return;
+
+  let totalMasuk = 0;
+  let totalKeluar = 0;
+  let activeCount = 0;
+  let revisiCount = 0;
+
+  rows.forEach((r) => {
+    if (_rw2IsDeleted(r)) return;
+    if (_hasPendingRevisi(r)) revisiCount++;
+    if (_rw2IsTransfer(r)) return;
+    activeCount++;
+    totalMasuk += Number(r.masuk || 0);
+    totalKeluar += Number(r.keluar || 0);
+  });
+
+  const net = totalMasuk - totalKeluar;
+  const card = (label, val, sub, cls) => [
+    '<div class="modern-card p-3 sm:p-4">',
+    `  <p class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">${_rw2Esc(label)}</p>`,
+    `  <p class="text-sm sm:text-base font-black font-mono tabular-nums mt-1 ${cls}">${_rw2Esc(val)}</p>`,
+    sub ? `  <p class="text-[10px] text-slate-500 mt-0.5 truncate">${_rw2Esc(sub)}</p>` : '',
+    '</div>'
+  ].join('\n');
+
+  el.innerHTML = [
+    card('Pemasukan', _rw2Rp(totalMasuk), 'Tanpa transfer & hapus', 'text-emerald-600'),
+    card('Pengeluaran', _rw2Rp(totalKeluar), 'Tanpa transfer & hapus', 'text-rose-600'),
+    card('Arus Bersih', _rw2Rp(net), net >= 0 ? 'Surplus periode ini' : 'Defisit periode ini', net >= 0 ? 'text-blue-600' : 'text-rose-600'),
+    card('Transaksi Aktif', `${activeCount} trx`, revisiCount > 0 ? `${revisiCount} perlu revisi` : `${rows.length} baris tampil`, 'text-slate-800')
+  ].join('\n');
+}
+
+function _rw2RenderEmpty(listEl, pagEl) {
+  if (pagEl) pagEl.innerHTML = '';
+  const periodLabel = typeof _getPeriodChipLabel === 'function' ? _getPeriodChipLabel() : 'periode ini';
+  listEl.innerHTML = [
+    '<div class="modern-card p-8 sm:p-10 text-center space-y-3">',
+    '  <div class="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto"><i data-lucide="inbox" class="w-6 h-6"></i></div>',
+    `  <div><p class="text-sm font-black text-slate-700">Belum ada transaksi</p><p class="text-xs text-slate-500 mt-0.5">Tidak ditemukan data pada filter <b>${_rw2Esc(periodLabel)}</b>.</p></div>`,
+    '  <div class="flex flex-wrap justify-center gap-2 pt-1">',
+    '    <button type="button" onclick="applyQuickDatePreset(\'bulan_ini\')" class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold">Lihat Bulan Ini</button>',
+    '    <button type="button" onclick="applyQuickDatePreset(\'semua\')" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">Tampilkan Semua</button>',
+    '  </div>',
+    '</div>'
+  ].join('\n');
+  if (typeof refreshIcons === 'function') refreshIcons(listEl);
+}
+
+function _rw2RenderPagination(pagEl, totalRows) {
+  if (!pagEl) return;
+  const pageSize = Math.max(10, Number(_riwayatState.pageSize || 30));
+  const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+  if (totalPages <= 1) { pagEl.innerHTML = ''; return; }
+  const cur = Math.min(Math.max(1, _riwayatState.page), totalPages);
+  pagEl.innerHTML = [
+    '<div class="flex items-center justify-between gap-2 modern-card p-3">',
+    `  <button type="button" onclick="setRiwayatPage(${cur - 1})" ${cur <= 1 ? 'disabled' : ''} class="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold disabled:opacity-40">Sebelumnya</button>`,
+    `  <span class="text-xs font-bold text-slate-600">Halaman ${cur} / ${totalPages} (${totalRows} data)</span>`,
+    `  <button type="button" onclick="setRiwayatPage(${cur + 1})" ${cur >= totalPages ? 'disabled' : ''} class="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold disabled:opacity-40">Berikutnya</button>`,
+    '</div>'
+  ].join('\n');
+}
+
+function _rw2RenderNormalOrRincian(listEl, pagEl, rows, detailed) {
+  const pageSize = Math.max(10, Number(_riwayatState.pageSize || 30));
+  const start = (Math.max(1, _riwayatState.page) - 1) * pageSize;
+  const slice = rows.slice(start, start + pageSize);
+
+  listEl.innerHTML = slice.map((r, offset) => {
+    const idx = start + offset;
+    const isDel = _rw2IsDeleted(r);
+    const isTrf = _rw2IsTransfer(r);
+    const isRev = _hasPendingRevisi(r);
+    const pel = _getTrxPelanggan(r) || r.subjek || r.nama_pelanggan || '-';
+    const masuk = Number(r.masuk || 0);
+    const keluar = Number(r.keluar || 0);
+    const tipeUp = String(r.tipe || '').trim().toUpperCase();
+    const katLow = String(r.kategori || '').trim().toLowerCase();
+    const isIn = (masuk > 0 || keluar > 0)
+      ? (masuk >= keluar && masuk > 0)
+      : (tipeUp === 'MASUK' || (tipeUp !== 'KELUAR' && (katLow === 'penjualan' || katLow === 'pelunasan piutang')));
+    const amtVal = isIn ? masuk : (keluar > 0 ? keluar : masuk);
+    const methodLabel = _getDisplayMethodLabel(r.metode, true) || r.metode || '-';
+    const items = _parseTrxDetailItems(r);
+    const detailObj = _parseTrxDetailJson(r) || {};
+    const billing = _rw2CalcBilling(r, items, detailObj);
+    const sisa = billing.sisa;
+    const branch = _isRiwayatAdmin() ? _getTrxBranchKode(r) : '';
+
+    let itemsHtml = '';
+    if (detailed && items.length > 0) {
+      itemsHtml = '<div class="mt-2 pt-2 border-t border-slate-100 space-y-1">' +
+        items.map((it) => {
+          const nm = it.nama || it.nama_barang || '-';
+          const q = Number(it.qty || 1);
+          const h = Number(it.harga || it.harga_satuan || 0);
+          const sub = Number(it.subtotal ?? (q * h));
+          return `<div class="flex justify-between gap-2 text-[11px] text-slate-600"><span class="truncate">${_rw2Esc(nm)} <span class="text-slate-400">x${q}</span></span><span class="font-mono font-bold shrink-0">${_rw2Esc(_rw2Rp(sub, false))}</span></div>`;
+        }).join('') +
+        '</div>';
+    } else if (items.length > 0) {
+      const ketUp = String(r.keterangan || '').toUpperCase();
+      const extraItems = items
+        .map((it) => String(it.nama || it.nama_barang || '').trim())
+        .filter((nm) => nm && !ketUp.includes(nm.toUpperCase()));
+      const uniqueExtra = [...new Set(extraItems)];
+      const preview = uniqueExtra.slice(0, 2).join(', ');
+      if (preview) itemsHtml = `<p class="text-[11px] text-slate-500 truncate mt-1">${_rw2Esc(preview)}${uniqueExtra.length > 2 ? ` +${uniqueExtra.length - 2} item` : ''}</p>`;
+    }
+
+    const badges = [
+      r.kategori ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${isDel ? 'bg-rose-100 text-rose-700' : (isTrf ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-600')}">${_rw2Esc(r.kategori)}</span>` : '',
+      branch ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 uppercase">${_rw2Esc(branch)}</span>` : '',
+      isRev ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800">REVISI</span>' : '',
+      billing.diskon > 0 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-50 text-rose-600 border border-rose-200">Diskon -${_rw2Esc(_rw2Rp(billing.diskon, false))}</span>` : '',
+      billing.diskon > 0 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-50 text-blue-700">Tagihan ${_rw2Esc(_rw2Rp(billing.totalTagihan, false))}</span>` : '',
+      sisa > 0 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-orange-100 text-orange-700">Sisa ${_rw2Esc(_rw2Rp(sisa, false))}</span>` : ''
+    ].filter(Boolean).join('');
+
+    return [
+      `<div class="modern-card p-3.5 sm:p-4 ${isDel ? 'opacity-60' : ''}">`,
+      '  <div class="flex items-start justify-between gap-3">',
+      '    <div class="min-w-0 flex-1">',
+      `      <div class="flex flex-wrap items-center gap-1.5"><span class="text-xs sm:text-sm font-black text-slate-800 ${isDel ? 'line-through' : ''} truncate">${_rw2Esc(pel)}</span>${badges}</div>`,
+      `      <p class="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 font-mono">${_rw2Esc(_rw2FormatWaktu(r.waktu))} • ${_rw2Esc(methodLabel)}${r.id ? ' • ' + _rw2Esc(String(r.id)) : ''}</p>`,
+      r.keterangan ? `<p class="text-[11px] text-slate-600 mt-1 break-words">${_rw2Esc(r.keterangan)}</p>` : '',
+      itemsHtml,
+      r.catatan_revisi ? `<p class="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 mt-1.5">Revisi: ${_rw2Esc(r.catatan_revisi)}</p>` : '',
+      '    </div>',
+      '    <div class="text-right shrink-0">',
+      `      <p class="text-xs sm:text-sm font-black font-mono tabular-nums ${isDel ? 'text-slate-400 line-through' : (isTrf ? 'text-indigo-600' : (isIn ? 'text-emerald-600' : 'text-rose-600'))}">${isTrf ? '' : (isIn ? '+' : '-')}${_rw2Esc(_rw2Rp(amtVal))}</p>`,
+      '      <div class="flex justify-end gap-1 mt-2">',
+      `        <button type="button" onclick="openTrxDetailModalByIdx(${idx})" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold">Detail</button>`,
+      (String(r?.kategori || '').trim().toLowerCase() === 'penjualan' ? `        <button type="button" onclick="if(typeof shareNotaJPG==='function') shareNotaJPG(_riwayatState.filteredRows[${idx}])" class="px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 text-[10px] font-bold">Nota</button>` : ''),
+      `        <button type="button" onclick="copyTrxText(${idx})" class="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-[10px] font-bold">Salin</button>`,
+      '      </div>',
+      '    </div>',
+      '  </div>',
+      '</div>'
+    ].join('\n');
+  }).join('\n');
+
+  _rw2RenderPagination(pagEl, rows.length);
+  if (typeof refreshIcons === 'function') refreshIcons(listEl);
+}
+
+function _rw2RenderRingkasan(listEl, pagEl, rows) {
+  if (pagEl) pagEl.innerHTML = '';
+  const map = new Map();
+  rows.forEach((r) => {
+    if (_rw2IsDeleted(r)) return;
+    const kat = String(r.kategori || 'LAINNYA').trim().toUpperCase();
+    const cur = map.get(kat) || { kat, count: 0, masuk: 0, keluar: 0 };
+    cur.count++;
+    cur.masuk += Number(r.masuk || 0);
+    cur.keluar += Number(r.keluar || 0);
+    map.set(kat, cur);
+  });
+  const list = Array.from(map.values()).sort((a, b) => Math.max(b.masuk, b.keluar) - Math.max(a.masuk, a.keluar));
+  if (!list.length) { _rw2RenderEmpty(listEl, pagEl); return; }
+
+  listEl.innerHTML = '<div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">' + list.map((g, i) => {
+    const net = g.masuk - g.keluar;
+    return [
+      `<button type="button" data-kat-idx="${i}" onclick="filterByCategoryFromSummary(this.getAttribute('data-kat'))" data-kat="${escapeAttr(g.kat)}" class="modern-card p-4 text-left hover:border-blue-300 transition-all space-y-1.5">`,
+      `  <div class="flex items-center justify-between gap-2"><span class="text-xs font-black text-slate-800">${_rw2Esc(g.kat)}</span><span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold">${g.count} trx</span></div>`,
+      '  <div class="grid grid-cols-3 gap-2 text-[11px] font-mono tabular-nums">',
+      `    <div><p class="text-[9px] font-sans uppercase text-slate-400 font-bold">Masuk</p><p class="text-emerald-600 font-bold">${_rw2Esc(_rw2Rp(g.masuk, false))}</p></div>`,
+      `    <div><p class="text-[9px] font-sans uppercase text-slate-400 font-bold">Keluar</p><p class="text-rose-600 font-bold">${_rw2Esc(_rw2Rp(g.keluar, false))}</p></div>`,
+      `    <div class="text-right"><p class="text-[9px] font-sans uppercase text-slate-400 font-bold">Bersih</p><p class="font-black ${net >= 0 ? 'text-blue-600' : 'text-rose-600'}">${_rw2Esc(_rw2Rp(net, false))}</p></div>`,
+      '  </div>',
+      '</button>'
+    ].join('\n');
+  }).join('\n') + '</div>';
+}
+
+function _rw2RenderOmset(listEl, pagEl, rows) {
+  if (pagEl) pagEl.innerHTML = '';
+  const byDay = new Map();
+  const byMethod = new Map();
+  let omsetMasuk = 0;
+  let bebanKeluar = 0;
+
+  rows.forEach((r) => {
+    if (_rw2IsDeleted(r) || _rw2IsTransfer(r)) return;
+    const dk = _toLocalDateKey(r.waktu) || 'Tanpa Tanggal';
+    const masuk = Number(r.masuk || 0);
+    const keluar = Number(r.keluar || 0);
+    omsetMasuk += masuk;
+    bebanKeluar += keluar;
+
+    const dObj = byDay.get(dk) || { dk, count: 0, masuk: 0, keluar: 0 };
+    dObj.count++; dObj.masuk += masuk; dObj.keluar += keluar;
+    byDay.set(dk, dObj);
+
+    const met = _getDisplayMethodLabel(r.metode, false) || r.metode || 'Lainnya';
+    const mObj = byMethod.get(met) || { met, count: 0, masuk: 0, keluar: 0 };
+    mObj.count++; mObj.masuk += masuk; mObj.keluar += keluar;
+    byMethod.set(met, mObj);
+  });
+
+  const days = Array.from(byDay.values()).sort((a, b) => b.dk.localeCompare(a.dk));
+  const methods = Array.from(byMethod.values()).sort((a, b) => b.masuk - a.masuk);
+
+  const methodRows = methods.map((m) =>
+    `<div class="flex items-center justify-between gap-2 py-2 border-b border-slate-100 last:border-0 text-xs"><span class="font-bold text-slate-700">${_rw2Esc(m.met)} <span class="text-[10px] text-slate-400">(${m.count})</span></span><div class="font-mono tabular-nums text-right"><span class="text-emerald-600 font-bold">+${_rw2Esc(_rw2Rp(m.masuk, false))}</span>${m.keluar > 0 ? ` <span class="text-rose-500 text-[10px]">-${_rw2Esc(_rw2Rp(m.keluar, false))}</span>` : ''}</div></div>`
+  ).join('');
+
+  const dayRows = days.map((d) =>
+    `<div class="flex items-center justify-between gap-2 py-2 border-b border-slate-100 last:border-0 text-xs"><span class="font-bold text-slate-700">${_rw2Esc(typeof _formatShortDateLabel === 'function' ? _formatShortDateLabel(d.dk) : d.dk)} <span class="text-[10px] text-slate-400">(${d.count})</span></span><div class="font-mono tabular-nums text-right"><span class="text-emerald-600 font-bold">+${_rw2Esc(_rw2Rp(d.masuk, false))}</span> <span class="text-rose-600 font-bold">-${_rw2Esc(_rw2Rp(d.keluar, false))}</span></div></div>`
+  ).join('');
+
+  listEl.innerHTML = [
+    '<div class="grid grid-cols-1 lg:grid-cols-2 gap-3">',
+    '  <div class="modern-card p-4 space-y-2">',
+    `    <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Omset Per Metode (${_rw2Esc(_rw2Rp(omsetMasuk - bebanKeluar))} bersih)</h3>`,
+    methodRows || '<p class="text-xs text-slate-400">Belum ada data.</p>',
+    '  </div>',
+    '  <div class="modern-card p-4 space-y-2">',
+    '    <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Omset Harian (Tanpa Transfer)</h3>',
+    dayRows || '<p class="text-xs text-slate-400">Belum ada data.</p>',
+    '  </div>',
+    '</div>'
+  ].join('\n');
+}
+
+function _rw2RenderRekapanFallback(listEl, pagEl, rows) {
+  if (pagEl) pagEl.innerHTML = '';
+  const itemMap = new Map();
+  rows.forEach((r) => {
+    if (_rw2IsDeleted(r) || _rw2IsTransfer(r)) return;
+    _parseTrxDetailItems(r).forEach((it) => {
+      const nm = String(it.nama || it.nama_barang || 'ITEM').trim().toUpperCase();
+      const q = Number(it.qty || 1);
+      const sub = Number(it.subtotal ?? (q * Number(it.harga || it.harga_satuan || 0)));
+      const cur = itemMap.get(nm) || { nm, qty: 0, total: 0 };
+      cur.qty += q; cur.total += sub;
+      itemMap.set(nm, cur);
+    });
+  });
+  const list = Array.from(itemMap.values()).sort((a, b) => b.total - a.total);
+  if (!list.length) { _rw2RenderEmpty(listEl, pagEl); return; }
+  listEl.innerHTML = '<div class="modern-card p-4 overflow-x-auto"><table class="w-full text-xs"><thead><tr class="text-left text-[10px] uppercase text-slate-400 border-b"><th class="pb-2">Nama Barang</th><th class="pb-2 text-right">Qty</th><th class="pb-2 text-right">Total</th></tr></thead><tbody>' +
+    list.map((it) => `<tr class="border-b border-slate-100 last:border-0"><td class="py-2 font-bold text-slate-700">${_rw2Esc(it.nm)}</td><td class="py-2 text-right font-mono">${it.qty}</td><td class="py-2 text-right font-mono font-black text-blue-600">${_rw2Esc(_rw2Rp(it.total))}</td></tr>`).join('') +
+    '</tbody></table></div>';
+}
+
+function renderRiwayat() {
+  const listEl = document.getElementById('riwayat-list-container');
+  const pagEl = document.getElementById('riwayat-pagination-container');
+  if (!listEl) return;
+
+  const rows = Array.isArray(_riwayatState.filteredRows) ? _riwayatState.filteredRows : [];
+  _rw2RenderKpiStrip(rows);
+
+  if (!rows.length) {
+    _rw2RenderEmpty(listEl, pagEl);
+    return;
+  }
+
+  const mode = _riwayatState.viewMode || 'normal';
+  if (mode === 'ringkasan') {
+    _rw2RenderRingkasan(listEl, pagEl, rows);
+  } else if (mode === 'omset') {
+    _rw2RenderOmset(listEl, pagEl, rows);
+  } else if (mode === 'rekapan') {
+    if (pagEl) pagEl.innerHTML = '';
+    if (typeof window.renderRekapanPenjualan === 'function') {
+      try {
+        window.renderRekapanPenjualan(listEl, rows);
+      } catch (err) {
+        console.warn('[riwayat] renderRekapanPenjualan error:', err);
+        _rw2RenderRekapanFallback(listEl, pagEl, rows);
+      }
+    } else {
+      _rw2RenderRekapanFallback(listEl, pagEl, rows);
+    }
+  } else if (mode === 'rincian') {
+    _rw2RenderNormalOrRincian(listEl, pagEl, rows, true);
+  } else {
+    _rw2RenderNormalOrRincian(listEl, pagEl, rows, false);
+  }
+}
+
+function setRiwayatPage(pageNum) {
+  const pageSize = Math.max(10, Number(_riwayatState.pageSize || 30));
+  const totalPages = Math.max(1, Math.ceil((_riwayatState.filteredRows || []).length / pageSize));
+  _riwayatState.page = Math.min(Math.max(1, Number(pageNum || 1)), totalPages);
+  renderRiwayat();
+  const listEl = document.getElementById('riwayat-list-container');
+  if (listEl) listEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function _rw2GetPiutangCache() {
+  if (typeof window === 'undefined') return new Map();
+  if (!(window._rw2PiutangCache instanceof Map)) {
+    window._rw2PiutangCache = new Map();
+  }
+  return window._rw2PiutangCache;
+}
+
+function _rw2ToNum(val) {
+  if (val === null || val === undefined || val === '' || typeof val === 'boolean') return null;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  const raw = String(val).trim();
+  if (!raw) return null;
+  if (/^-?\d+(\.\d{1,2})?$/.test(raw)) {
+    const n = Number(raw);
+    return Number.isFinite(n) ? n : null;
+  }
+  const cleaned = raw.replace(/rp/gi, '').replace(/\s+/g, '');
+  if (/^-?\d{1,3}(\.\d{3})+(,\d+)?$/.test(cleaned)) {
+    const n = Number(cleaned.replace(/\./g, '').replace(',', '.'));
+    return Number.isFinite(n) ? n : null;
+  }
+  const fallback = Number(cleaned.replace(/[^\d.-]/g, ''));
+  return Number.isFinite(fallback) ? fallback : null;
+}
+
+function _rw2FormatWaktu(input) {
+  if (!input) return '-';
+  try {
+    if (typeof _formatWaktuRiwayat === 'function') {
+      const res = _formatWaktuRiwayat(input);
+      if (typeof res === 'string' && res.trim() && res !== '[object Object]') return res.trim();
+      if (res && typeof res === 'object') {
+        const direct = res.full || res.formatted || res.text || res.label || res.display;
+        if (typeof direct === 'string' && direct.trim()) return direct.trim();
+        const tgl = res.tanggal || res.tgl || res.date || res.dateStr || '';
+        const jam = res.jam || res.waktu || res.time || res.timeStr || '';
+        const joined = [tgl, jam].map((x) => String(x || '').trim()).filter(Boolean).join(' ');
+        if (joined) return joined;
+      }
+    }
+  } catch (_) {}
+  try {
+    const d = (input instanceof Date) ? input : new Date(input);
+    if (!Number.isNaN(d.getTime())) {
+      const offsetMin = (typeof _getTzOffsetMinutes === 'function') ? _getTzOffsetMinutes() : 480;
+      const shifted = new Date(d.getTime() + (offsetMin * 60000));
+      const dd = String(shifted.getUTCDate()).padStart(2, '0');
+      const mm = String(shifted.getUTCMonth() + 1).padStart(2, '0');
+      const yy = shifted.getUTCFullYear();
+      const hh = String(shifted.getUTCHours()).padStart(2, '0');
+      const mi = String(shifted.getUTCMinutes()).padStart(2, '0');
+      return `${dd}/${mm}/${yy} ${hh}:${mi}`;
+    }
+  } catch (_) {}
+  return String(input);
+}
+
+function _rw2CalcBilling(row, items = [], detailObj = {}) {
+  const safeDetail = (detailObj && typeof detailObj === 'object' && !Array.isArray(detailObj)) ? detailObj : {};
+  const merged = {
+    ...(safeDetail.summary && typeof safeDetail.summary === 'object' ? safeDetail.summary : {}),
+    ...(safeDetail.ringkasan && typeof safeDetail.ringkasan === 'object' ? safeDetail.ringkasan : {}),
+    ...(safeDetail.pembayaran && typeof safeDetail.pembayaran === 'object' ? safeDetail.pembayaran : {}),
+    ...safeDetail
+  };
+  const pickNum = (keys, objs) => {
+    for (const o of objs) {
+      if (!o || typeof o !== 'object') continue;
+      for (const k of keys) {
+        if (Object.prototype.hasOwnProperty.call(o, k)) {
+          const n = _rw2ToNum(o[k]);
+          if (n !== null) return n;
+        }
+      }
+    }
+    return null;
+  };
+
+  const isPenjualan = String(row?.kategori || '').trim().toLowerCase() === 'penjualan';
+  const cache = _rw2GetPiutangCache();
+  const cachedPiutang = (row && row._piutang !== undefined)
+    ? row._piutang
+    : ((row?.id && cache.has(String(row.id))) ? cache.get(String(row.id)) : null);
+  const p = (cachedPiutang && typeof cachedPiutang === 'object') ? cachedPiutang : null;
+
+  const itemsSum = (Array.isArray(items) ? items : []).reduce((acc, it) => {
+    const qty = _rw2ToNum(it?.qty ?? it?.jumlah) ?? 1;
+    const harga = _rw2ToNum(it?.harga ?? it?.harga_satuan ?? it?.price) ?? 0;
+    const sub = _rw2ToNum(it?.subtotal ?? it?.total);
+    return acc + (sub !== null ? sub : (qty * harga));
+  }, 0);
+
+  const rawSubtotal = pickNum(['subtotal_kotor', 'subtotalKotor', 'subtotal', 'sub_total', 'total_kotor', 'totalKotor'], [merged, row]);
+  const rawDiskon   = pickNum(['diskon', 'discount', 'potongan', 'diskon_rp', 'diskonRp', 'diskon_nominal'], [row, merged]);
+  const rawTotal    = pickNum(['total_tagihan', 'totalTagihan', 'total_akhir', 'totalAkhir', 'grand_total', 'grandTotal', 'total_bersih', 'total'], [merged, row]);
+  const rawSisa     = pickNum(['sisa', 'sisa_piutang', 'sisaPiutang', 'sisa_tagihan', 'sisaTagihan', 'piutang'], [merged, row]);
+  const rawDp       = pickNum(['dp', 'dibayar', 'uang_muka', 'bayar', 'paid'], [merged, row]);
+
+  const masuk = Math.max(0, _rw2ToNum(row?.masuk) ?? 0);
+  const keluar = Math.max(0, _rw2ToNum(row?.keluar) ?? 0);
+  const baseAmt = masuk > 0 ? masuk : keluar;
+
+  const hasPiutang = Boolean(p);
+  const piutangTotal = hasPiutang ? Math.max(0, _rw2ToNum(p.total_tagihan) ?? 0) : null;
+  const piutangDp    = hasPiutang ? Math.max(0, _rw2ToNum(p.dp) ?? 0) : null;
+  const piutangSisa  = hasPiutang ? Math.max(0, _rw2ToNum(p.sisa_piutang) ?? 0) : null;
+  const piutangStatus = hasPiutang ? String(p.status || '').trim() : '';
+
+  const diskon = Math.max(0, rawDiskon ?? 0);
+
+  const subtotalKotor = (rawSubtotal !== null && rawSubtotal > 0)
+    ? rawSubtotal
+    : (itemsSum > 0
+        ? itemsSum
+        : (piutangTotal !== null && piutangTotal > 0
+            ? piutangTotal + diskon
+            : (baseAmt + Math.max(0, rawSisa ?? 0) + diskon)));
+
+  let totalTagihan = 0;
+  if (rawTotal !== null && rawTotal >= 0) {
+    totalTagihan = rawTotal;
+  } else if (subtotalKotor > 0 || diskon > 0) {
+    totalTagihan = Math.max(0, subtotalKotor - diskon);
+  } else if (piutangTotal !== null) {
+    totalTagihan = piutangTotal;
+  } else {
+    totalTagihan = baseAmt;
+  }
+
+  const sisa = hasPiutang ? piutangSisa : Math.max(0, rawSisa ?? 0);
+  const dibayar = hasPiutang
+    ? (piutangDp !== null ? Math.max(masuk, piutangDp) : masuk)
+    : (rawDp !== null ? rawDp : baseAmt);
+  const terbayar = hasPiutang
+    ? Math.max(dibayar, Math.max(0, (piutangTotal ?? totalTagihan) - sisa))
+    : dibayar;
+  const piutangLunasSetelahDp = hasPiutang && terbayar > masuk;
+  const piutangSelisih = (hasPiutang && piutangTotal !== null && totalTagihan > piutangTotal)
+    ? (totalTagihan - piutangTotal)
+    : 0;
+
+  return {
+    isPenjualan,
+    hasPiutang,
+    subtotalKotor,
+    diskon,
+    totalTagihan,
+    masuk,
+    dibayar,
+    terbayar,
+    sisa,
+    piutangTotal,
+    piutangStatus,
+    piutangLunasSetelahDp,
+    piutangSelisih
+  };
+}
+
+function _rw2BuildBillingBoxHtml(billing, pendingCheck = false) {
+  const statusText = billing.piutangStatus || (billing.sisa > 0 ? 'Belum Lunas' : 'Lunas');
+  const statusBadge = billing.isPenjualan && (billing.hasPiutang || billing.sisa > 0)
+    ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black ${billing.sisa > 0 ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'}">${_rw2Esc(statusText)}</span>`
+    : '';
+  const paidInfo = billing.piutangLunasSetelahDp
+    ? `<span>DP Awal: <b class="font-mono text-emerald-600">${_rw2Esc(_rw2Rp(billing.masuk))}</b> &bull; Terbayar: <b class="font-mono text-emerald-600">${_rw2Esc(_rw2Rp(billing.terbayar))}</b></span>`
+    : `<span>Dibayar: <b class="font-mono text-emerald-600">${_rw2Esc(_rw2Rp(billing.dibayar))}</b></span>`;
+  const sisaText = pendingCheck ? 'Memuat...' : _rw2Rp(billing.sisa);
+  const sisaClass = pendingCheck
+    ? 'text-slate-400'
+    : (billing.sisa > 0 ? 'text-amber-600' : (billing.hasPiutang ? 'text-emerald-600' : 'text-slate-600'));
+  const showPaidRow = pendingCheck || billing.hasPiutang || billing.sisa > 0 || (billing.totalTagihan > 0 && billing.dibayar !== billing.totalTagihan);
+  const warnRow = billing.piutangSelisih > 0
+    ? `<p class="text-[10px] font-semibold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 mt-1">Catatan: total di tabel piutang (${_rw2Esc(_rw2Rp(billing.piutangTotal))}) berbeda ${_rw2Esc(_rw2Rp(billing.piutangSelisih))} dari Subtotal - Diskon (cek transaksi diskon lama).</p>`
+    : '';
+
+  return [
+    `  <div class="flex items-center justify-between gap-2"><span class="text-slate-500 font-semibold">Subtotal Kotor</span><span class="font-mono font-bold text-slate-700">${_rw2Esc(_rw2Rp(billing.subtotalKotor))}</span></div>`,
+    `  <div class="flex items-center justify-between gap-2"><span class="text-slate-500 font-semibold">Diskon</span><span class="font-mono font-bold ${billing.diskon > 0 ? 'text-rose-600' : 'text-slate-400'}">${billing.diskon > 0 ? '- ' : ''}${_rw2Esc(_rw2Rp(billing.diskon))}</span></div>`,
+    `  <div class="flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200"><span class="text-slate-800 font-black flex items-center gap-1.5">Total Tagihan ${statusBadge}</span><span class="font-mono font-black text-blue-700 text-sm">${_rw2Esc(_rw2Rp(billing.totalTagihan))}</span></div>`,
+    showPaidRow
+      ? `  <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 pt-1 border-t border-dashed border-slate-200">${paidInfo}<span>Sisa Piutang: <b class="font-mono ${sisaClass}">${_rw2Esc(sisaText)}</b></span></div>`
+      : '',
+    warnRow
+  ].filter(Boolean).join('\n');
+}
+
+function _rw2ApplyDetailBillingToDom(r) {
+  const trxId = String(r?.id || '');
+  const box = document.getElementById('rw2-det-billing-box');
+  if (!box || box.dataset.trxId !== trxId) return;
+
+  const items = _parseTrxDetailItems(r);
+  const detailObj = _parseTrxDetailJson(r) || {};
+  const billing = _rw2CalcBilling(r, items, detailObj);
+  box.innerHTML = _rw2BuildBillingBoxHtml(billing, false);
+
+  const sisaTop = document.getElementById('rw2-det-sisa-top');
+  if (sisaTop && sisaTop.dataset.trxId === trxId) {
+    const statusSuffix = billing.hasPiutang
+      ? ` <span class="text-[10px] font-bold ${billing.sisa > 0 ? 'text-amber-600' : 'text-emerald-600'}">(${_rw2Esc(billing.piutangStatus || (billing.sisa > 0 ? 'Belum Lunas' : 'Lunas'))})</span>`
+      : '';
+    sisaTop.innerHTML = `${_rw2Esc(_rw2Rp(billing.sisa))}${statusSuffix}`;
+    sisaTop.className = `font-mono font-bold ${billing.sisa > 0 ? 'text-amber-600' : (billing.hasPiutang ? 'text-emerald-600' : 'text-slate-600')}`;
+  }
+}
+
+async function _rw2SyncDetailModalFromDb(r) {
+  if (!r || !r.id || typeof supabaseClient === 'undefined' || !supabaseClient) return;
+  const trxId = String(r.id);
+  const isPenjualan = String(r.kategori || '').trim().toLowerCase() === 'penjualan';
+  const needDiskon = (r.diskon === undefined || r.diskon === null);
+  if (!isPenjualan && !needDiskon) return;
+
+  try {
+    const tasks = [];
+    if (isPenjualan) {
+      tasks.push(
+        supabaseClient
+          .from('piutang')
+          .select('id_penjualan, total_tagihan, dp, sisa_piutang, status')
+          .eq('id_penjualan', trxId)
+          .maybeSingle()
+          .then((res) => ({ kind: 'piutang', res }))
+      );
+    }
+    if (needDiskon) {
+      tasks.push(
+        supabaseClient
+          .from('transaksi')
+          .select('id, diskon, masuk')
+          .eq('id', trxId)
+          .maybeSingle()
+          .then((res) => ({ kind: 'transaksi', res }))
+      );
+    }
+    const results = await Promise.all(tasks);
+    const cache = _rw2GetPiutangCache();
+    for (const item of results) {
+      if (item.res && item.res.error) continue;
+      if (item.kind === 'piutang') {
+        const pData = item.res?.data || null;
+        cache.set(trxId, pData);
+        r._piutang = pData;
+      }
+      if (item.kind === 'transaksi' && item.res?.data && item.res.data.diskon !== undefined) {
+        r.diskon = item.res.data.diskon;
+      }
+    }
+  } catch (err) {
+    console.warn('[riwayat] gagal memuat detail piutang/diskon:', err);
+  } finally {
+    _rw2ApplyDetailBillingToDom(r);
+  }
+}
+
+function copyTrxText(idx) {
+  const r = (_riwayatState.filteredRows || [])[idx];
+  if (!r) return;
+  const pel = _getTrxPelanggan(r) || '-';
+  const itemList = _parseTrxDetailItems(r);
+  const detailObj = _parseTrxDetailJson(r) || {};
+  const billing = _rw2CalcBilling(r, itemList, detailObj);
+  const items = itemList.map((it) => {
+    const qty = _rw2ToNum(it?.qty ?? it?.jumlah) ?? 1;
+    const harga = _rw2ToNum(it?.harga ?? it?.harga_satuan ?? it?.price) ?? 0;
+    const sub = _rw2ToNum(it?.subtotal ?? it?.total) ?? (qty * harga);
+    return `- ${it.nama || it.nama_barang || '-'} x${qty}: ${_rw2Rp(sub)}`;
+  }).join('\n');
+
+  const lines = [
+    `*${pel}*`,
+    _rw2FormatWaktu(r.waktu),
+    `Kategori: ${r.kategori || '-'}`,
+    `Metode: ${_getDisplayMethodLabel(r.metode, false) || r.metode || '-'}`,
+    items,
+    `Subtotal Kotor: ${_rw2Rp(billing.subtotalKotor)}`,
+    billing.diskon > 0 ? `Diskon: - ${_rw2Rp(billing.diskon)}` : '',
+    `Total Tagihan: *${_rw2Rp(billing.totalTagihan)}*`,
+    billing.sisa > 0
+      ? `Dibayar: ${_rw2Rp(billing.dibayar)} | Sisa Piutang: ${_rw2Rp(billing.sisa)} (${billing.piutangStatus || 'Belum Lunas'})`
+      : (billing.piutangLunasSetelahDp ? `DP Awal: ${_rw2Rp(billing.masuk)} | Terbayar: ${_rw2Rp(billing.terbayar)} (Lunas)` : ''),
+    r.keterangan ? `Ket: ${r.keterangan}` : ''
+  ].filter(Boolean).join('\n');
+
+  if (typeof clipboard === 'function') clipboard(lines, 'Ringkasan transaksi disalin!');
+}
+
+function openTrxDetailModalByIdx(idx) {
+  const r = (_riwayatState.filteredRows || [])[idx];
+  if (!r) return;
+  const trxIdStr = String(r.id || '');
+  const pel = _getTrxPelanggan(r) || '-';
+  const items = _parseTrxDetailItems(r);
+  const detailObj = _parseTrxDetailJson(r) || {};
+  const billing = _rw2CalcBilling(r, items, detailObj);
+  const isDel = _rw2IsDeleted(r);
+  const waktuLabel = _rw2FormatWaktu(r.waktu);
+
+  const canFetchDb = Boolean(r.id && typeof supabaseClient !== 'undefined' && supabaseClient);
+  const needPiutangCheck = canFetchDb && billing.isPenjualan && !isDel && !billing.hasPiutang && billing.masuk < billing.totalTagihan;
+  const sisaTopInitial = needPiutangCheck
+    ? 'Memuat...'
+    : `${_rw2Esc(_rw2Rp(billing.sisa))}${billing.hasPiutang ? ` <span class="text-[10px] font-bold ${billing.sisa > 0 ? 'text-amber-600' : 'text-emerald-600'}">(${_rw2Esc(billing.piutangStatus || (billing.sisa > 0 ? 'Belum Lunas' : 'Lunas'))})</span>` : ''}`;
+  const sisaTopCls = needPiutangCheck
+    ? 'text-slate-400'
+    : (billing.sisa > 0 ? 'text-amber-600' : (billing.hasPiutang ? 'text-emerald-600' : 'text-slate-600'));
+
+  const itemsTable = items.length
+    ? '<div class="border border-slate-200 rounded-xl overflow-hidden"><table class="w-full text-xs"><thead class="bg-slate-50 text-[10px] uppercase text-slate-500"><tr><th class="p-2 text-left">Item</th><th class="p-2 text-right">Qty</th><th class="p-2 text-right hidden sm:table-cell">Harga</th><th class="p-2 text-right">Subtotal</th></tr></thead><tbody>' +
+      items.map((it) => {
+        const qty = _rw2ToNum(it?.qty ?? it?.jumlah) ?? 1;
+        const hargaRaw = _rw2ToNum(it?.harga ?? it?.harga_satuan ?? it?.price);
+        const subRaw = _rw2ToNum(it?.subtotal ?? it?.total);
+        const sub = subRaw !== null ? subRaw : (qty * (hargaRaw ?? 0));
+        const harga = hargaRaw !== null ? hargaRaw : (qty > 0 ? sub / qty : 0);
+        return `<tr class="border-t border-slate-100"><td class="p-2"><p class="font-bold text-slate-700">${_rw2Esc(it.nama || it.nama_barang || '-')}</p><p class="text-[10px] font-mono text-slate-400 sm:hidden">@ ${_rw2Esc(_rw2Rp(harga))}</p></td><td class="p-2 text-right font-mono">${qty}</td><td class="p-2 text-right font-mono text-slate-500 hidden sm:table-cell">${_rw2Esc(_rw2Rp(harga))}</td><td class="p-2 text-right font-mono font-bold text-slate-800">${_rw2Esc(_rw2Rp(sub))}</td></tr>`;
+      }).join('') +
+      '</tbody></table></div>'
+    : '<p class="text-xs text-slate-400">Tidak ada rincian item.</p>';
+
+  const billingBox = `<div id="rw2-det-billing-box" data-trx-id="${_rw2Esc(trxIdStr)}" class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5 text-xs">\n${_rw2BuildBillingBoxHtml(billing, needPiutangCheck)}\n</div>`;
+
+  const html = [
+    '<div class="space-y-3">',
+    `  <div class="flex items-start justify-between gap-2"><div><h3 class="text-base font-black text-slate-800">${_rw2Esc(pel)}</h3><p class="text-[11px] font-mono text-slate-400">${_rw2Esc(waktuLabel)} • ID: ${_rw2Esc(r.id || '-')}</p></div><span class="px-2 py-0.5 rounded-full text-[10px] font-black ${isDel ? 'bg-rose-100 text-rose-700' : 'bg-blue-100 text-blue-700'}">${_rw2Esc(r.kategori || '-')}</span></div>`,
+    `  <div class="grid grid-cols-2 gap-2 text-xs bg-slate-50 p-3 rounded-xl"><div><p class="text-[10px] font-bold uppercase text-slate-400">Masuk</p><p class="font-mono font-black text-emerald-600">${_rw2Esc(_rw2Rp(r.masuk || 0))}</p></div><div><p class="text-[10px] font-bold uppercase text-slate-400">Keluar</p><p class="font-mono font-black text-rose-600">${_rw2Esc(_rw2Rp(r.keluar || 0))}</p></div><div><p class="text-[10px] font-bold uppercase text-slate-400">Metode</p><p class="font-bold text-slate-700">${_rw2Esc(_getDisplayMethodLabel(r.metode, false) || r.metode || '-')}</p></div><div><p class="text-[10px] font-bold uppercase text-slate-400">Sisa / Piutang</p><p id="rw2-det-sisa-top" data-trx-id="${_rw2Esc(trxIdStr)}" class="font-mono font-bold ${sisaTopCls}">${sisaTopInitial}</p></div></div>`,
+    r.keterangan ? `<p class="text-xs text-slate-600"><b>Keterangan:</b> ${_rw2Esc(r.keterangan)}</p>` : '',
+    r.catatan_revisi ? `<p class="text-xs text-amber-800 bg-amber-50 border border-amber-200 p-2 rounded-lg"><b>Catatan Revisi:</b> ${_rw2Esc(r.catatan_revisi)}</p>` : '',
+    itemsTable,
+    billingBox,
+    '  <div class="flex flex-wrap gap-2 pt-2">',
+    (String(r?.kategori || '').trim().toLowerCase() === 'penjualan' ? `    <button type="button" onclick="if(typeof shareNotaJPG==='function') shareNotaJPG(_riwayatState.filteredRows[${idx}])" class="px-3 py-2 rounded-xl bg-blue-600 text-white text-xs font-black">Share Nota JPG</button>` : ''),
+    `    <button type="button" onclick="copyTrxText(${idx})" class="px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">Salin WA</button>`,
+    `    <button type="button" onclick="openTrxRevisiModal(${idx})" class="px-3 py-2 rounded-xl bg-amber-500 text-white text-xs font-bold">Catat Revisi</button>`,
+    (_isRiwayatAdmin() && !isDel) ? `    <button type="button" onclick="deleteTransactionSoft(${idx})" class="px-3 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold">Hapus</button>` : '',
+    '    <button type="button" onclick="if(typeof closeGeneralModal===\'function\') closeGeneralModal()" class="ml-auto px-3 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold">Tutup</button>',
+    '  </div>',
+    '</div>'
+  ].join('\n');
+
+  if (typeof openGeneralModal === 'function') openGeneralModal(html, { title: 'Detail Transaksi' });
+  if (canFetchDb && !isDel) {
+    _rw2SyncDetailModalFromDb(r);
+  }
+}
+function openTrxDetailModal(idOrRow) {
+  const idx = _rw2RowIdxById(idOrRow);
+  if (idx >= 0) openTrxDetailModalByIdx(idx);
+}
+
+function openTrxRevisiModal(idx) {
+  const r = (_riwayatState.filteredRows || [])[idx];
+  if (!r) return;
+  const html = [
+    '<div class="space-y-3">',
+    `  <h3 class="text-sm font-black text-slate-800">Catat Revisi (#${_rw2Esc(String(r.id || '').slice(-8))})</h3>`,
+    `  <textarea id="rw2-revisi-note" rows="3" class="w-full p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-amber-400" placeholder="Jelaskan perubahan yang diperlukan...">${_rw2Esc(r.catatan_revisi || '')}</textarea>`,
+    '  <div class="flex justify-end gap-2">',
+    '    <button type="button" onclick="if(typeof closeGeneralModal===\'function\') closeGeneralModal()" class="px-3.5 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold">Batal</button>',
+    `    <button type="button" onclick="submitTrxRevisi(${idx})" class="px-4 py-2 rounded-xl bg-amber-500 text-white text-xs font-black">Simpan Revisi</button>`,
+    '  </div>',
+    '</div>'
+  ].join('\n');
+  if (typeof openGeneralModal === 'function') openGeneralModal(html);
+}
+
+async function submitTrxRevisi(idx) {
+  const r = (_riwayatState.filteredRows || [])[idx];
+  if (!r || !supabaseClient) return;
+  const note = String(document.getElementById('rw2-revisi-note')?.value || '').trim();
+  const { error } = await supabaseClient.from('transaksi').update({ catatan_revisi: note || null }).eq('id', r.id);
+  if (error) { if (typeof toast === 'function') toast('error', error.message); return; }
+  if (typeof closeGeneralModal === 'function') closeGeneralModal();
+  if (typeof toast === 'function') toast('success', 'Catatan revisi disimpan.');
+  await fetchTransactions({ force: true, showLoading: false });
+}
+
+async function deleteTransactionSoft(idx) {
+  const r = (_riwayatState.filteredRows || [])[idx];
+  if (!r || !supabaseClient) return;
+  if (!_isRiwayatAdmin()) { if (typeof toast === 'function') toast('error', 'Hanya Admin yang dapat menghapus transaksi.'); return; }
+  let ok = false;
+  if (window.Swal && typeof window.Swal.fire === 'function') {
+    const res = await window.Swal.fire({ title: 'Hapus transaksi ini?', text: 'Kategori akan diubah menjadi DIHAPUS (soft delete).', icon: 'warning', showCancelButton: true, confirmButtonColor: '#e11d48', confirmButtonText: 'Ya, Hapus', cancelButtonText: 'Batal' });
+    ok = res.isConfirmed;
+  } else {
+    ok = window.confirm('Hapus transaksi ini (kategori -> DIHAPUS)?');
+  }
+  if (!ok) return;
+  const { error } = await supabaseClient.from('transaksi').update({ kategori: 'DIHAPUS' }).eq('id', r.id);
+  if (error) { if (typeof toast === 'function') toast('error', error.message); return; }
+  if (typeof closeGeneralModal === 'function') closeGeneralModal();
+  if (typeof toast === 'function') toast('success', 'Transaksi ditandai DIHAPUS.');
+  if (typeof window.fetchBalances === 'function') window.fetchBalances({ silent: true }).catch(() => {});
+  await fetchTransactions({ force: true, showLoading: false });
+}
+
+window.renderRiwayat = renderRiwayat;
+window.setRiwayatPage = setRiwayatPage;
+window.copyTrxText = copyTrxText;
+window.openTrxDetailModal = openTrxDetailModal;
+window.openTrxDetailModalByIdx = openTrxDetailModalByIdx;
+window.openTrxRevisiModal = openTrxRevisiModal;
+window.submitTrxRevisi = submitTrxRevisi;
+window.deleteTransactionSoft = deleteTransactionSoft;
+// ============================================================================
+// MUAT BATCH LANJUTAN (>5000 BARIS) VIA RPC get_riwayat_transaksi
+// ============================================================================
+async function loadMoreRiwayatTransactions(batchSize = 200) {
+  if (!supabaseClient || _riwayatState.isFetching) return [];
+  const currentRows = Array.isArray(_riwayatState.allRows) ? _riwayatState.allRows : [];
+  const offset = currentRows.length;
+  const limit = Math.max(50, Math.min(200, Number(batchSize) || 200));
+
+  const useAllRange = (_riwayatState.period === 'semua');
+  const isoRange = useAllRange
+    ? { startIso: null, endIso: null }
+    : _buildIsoRangeFromDateKeys(_riwayatState.dateStart, _riwayatState.dateEnd);
+
+  const isAdmin = (typeof _isRiwayatAdmin === 'function') ? _isRiwayatAdmin() : false;
+  const shopObj = (typeof _getRiwayatShopObj === 'function') ? _getRiwayatShopObj() : null;
+  const rawToko = String(_riwayatState.tokoKode ?? (!isAdmin ? (shopObj?.kode || '') : '')).trim().toLowerCase();
+  const pToko = (!rawToko || rawToko === 'semua' || rawToko === 'all' || isAdmin) ? null : rawToko;
+
+  const selCats = Array.isArray(_riwayatState.categories) ? _riwayatState.categories.filter(Boolean) : [];
+  const selMethods = Array.isArray(_riwayatState.methods) ? _riwayatState.methods.filter(Boolean) : [];
+
+  _riwayatState.isFetching = true;
+  try {
+    if (typeof showLoading === 'function') showLoading('Memuat batch transaksi berikutnya...');
+    const { data: rpcRes, error } = await supabaseClient.rpc('get_riwayat_transaksi', {
+      p_start:        isoRange.startIso,
+      p_end:          isoRange.endIso,
+      p_kategori:     selCats.length === 1 ? String(selCats[0]).trim() : null,
+      p_metode:       selMethods.length === 1 ? String(selMethods[0]).trim() : null,
+      p_search:       String(_riwayatState.search || '').trim() || null,
+      p_toko_kode:    pToko,
+      p_show_deleted: Boolean(_riwayatState.showDeleted),
+      p_only_revisi:  Boolean(_riwayatState.onlyRevisi),
+      p_limit:        limit,
+      p_offset:       offset
+    });
+    if (error) {
+      if (typeof toast === 'function') toast('error', `Gagal memuat batch lanjutan: ${error.message}`);
+      return [];
+    }
+    const payload = (rpcRes && typeof rpcRes === 'string') ? JSON.parse(rpcRes) : (rpcRes || {});
+    const nextRows = Array.isArray(payload.rows) ? payload.rows : [];
+    if (nextRows.length > 0) {
+      const merged = currentRows.concat(nextRows);
+      _riwayatState.allRows = merged;
+      window.allTransactions = merged;
+      window.riwayatData = merged;
+      if (typeof _rw2GetPiutangCache === 'function') {
+        const pCache = _rw2GetPiutangCache();
+        for (const r of nextRows) {
+          if (r && r.id && Object.prototype.hasOwnProperty.call(r, '_piutang')) {
+            pCache.set(String(r.id), r._piutang || null);
+          }
+        }
+      }
+      _applyFiltersAndRender();
+    }
+    return nextRows;
+  } finally {
+    _riwayatState.isFetching = false;
+    if (typeof hideLoading === 'function') hideLoading();
+  }
+}
