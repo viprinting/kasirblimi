@@ -1122,7 +1122,7 @@ function _ubPrependShippingToKeterangan(keterangan, shippingType) {
   if (/\bResi\s*:/i.test(ket)) {
     return ket.replace(/\b(Resi\s*:)/i, `[${ship}] $1`);
   }
-  return ket ? `[${ship}] ${ket} | Resi:` : `[${ship}] Resi:`;
+  return ket ? `[${ship}] ${ket}` : `[${ship}]`;
 }
 
 window._ubDetectShippingType = _ubDetectShippingType;
