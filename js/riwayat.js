@@ -1979,6 +1979,61 @@ function _rw2RenderRingkasan(listEl, pagEl, rows) {
   }
 }
 
+function _rw2CalcSalesTurnover(row) {
+  const kat = String(row?.kategori || '').trim().toLowerCase();
+  const tp = String(row?.tipe || '').trim().toUpperCase();
+  const isSales = kat === 'penjualan' || kat.includes('penjualan') || tp === 'PENJUALAN';
+
+  const items = (typeof _parseTrxDetailItems === 'function') ? _parseTrxDetailItems(row) : [];
+  const detailObj = (typeof _parseTrxDetailJson === 'function') ? _parseTrxDetailJson(row) : {};
+  const billing = (typeof _rw2CalcBilling === 'function') ? _rw2CalcBilling(row, items, detailObj) : null;
+
+  const masuk = Math.max(0, Number(row?.masuk || 0));
+  const keluar = Math.max(0, Number(row?.keluar || 0));
+
+  if (!billing) {
+    return {
+      isSales,
+      omset: isSales ? masuk : 0,
+      sisa: 0,
+      masuk,
+      keluar
+    };
+  }
+
+  const sisa = Math.max(0, Number(billing.sisa || 0));
+  const totalTagihan = Math.max(0, Number(billing.totalTagihan || 0));
+  const piutangTotal = (billing.hasPiutang && billing.piutangTotal !== null && billing.piutangTotal !== undefined)
+    ? Math.max(0, Number(billing.piutangTotal || 0))
+    : 0;
+
+  let omset = 0;
+  if (isSales) {
+    if (totalTagihan > 0) {
+      omset = totalTagihan;
+    } else if (piutangTotal > 0) {
+      omset = piutangTotal;
+    } else if (billing.subtotalKotor > 0) {
+      omset = Math.max(0, Number(billing.subtotalKotor) - Number(billing.diskon || 0));
+    } else {
+      omset = masuk + sisa;
+    }
+  } else if (kat === 'pelunasan piutang' || kat.includes('pelunasan')) {
+    // Pelunasan piutang tidak digandakan sebagai penjualan baru pada rekap omset
+    omset = 0;
+  } else {
+    omset = masuk;
+  }
+
+  return {
+    isSales,
+    omset,
+    sisa,
+    masuk,
+    keluar
+  };
+}
+
 function _rw2RenderOmset(listEl, pagEl, rows) {
   const totalRows = rows.length;
   const chunkSize = Math.max(100, Number(_riwayatState.omsetChunkSize || 1000));
@@ -1997,30 +2052,29 @@ function _rw2RenderOmset(listEl, pagEl, rows) {
   const activeRows = useChunk ? rows.slice(startIdx, endIdx) : rows;
 
   const byDay = new Map();
-  const byMethod = new Map();
-  let omsetMasuk = 0;
-  let bebanKeluar = 0;
+  let totalPenjualan = 0;
+  let totalSisaPiutang = 0;
+  let salesTrxCount = 0;
 
   activeRows.forEach((r) => {
     if (_rw2IsDeleted(r) || _rw2IsTransfer(r)) return;
+    const calc = _rw2CalcSalesTurnover(r);
+    if (!calc.isSales && calc.omset <= 0) return;
+
     const dk = _toLocalDateKey(r.waktu) || 'Tanpa Tanggal';
-    const masuk = Number(r.masuk || 0);
-    const keluar = Number(r.keluar || 0);
-    omsetMasuk += masuk;
-    bebanKeluar += keluar;
+    totalPenjualan += calc.omset;
+    totalSisaPiutang += calc.sisa;
+    if (calc.isSales) salesTrxCount++;
 
-    const dObj = byDay.get(dk) || { dk, count: 0, masuk: 0, keluar: 0 };
-    dObj.count++; dObj.masuk += masuk; dObj.keluar += keluar;
+    const dObj = byDay.get(dk) || { dk, count: 0, salesCount: 0, omset: 0, sisa: 0 };
+    dObj.count++;
+    if (calc.isSales) dObj.salesCount++;
+    dObj.omset += calc.omset;
+    dObj.sisa += calc.sisa;
     byDay.set(dk, dObj);
-
-    const met = _getDisplayMethodLabel(r.metode, false) || r.metode || 'Lainnya';
-    const mObj = byMethod.get(met) || { met, count: 0, masuk: 0, keluar: 0 };
-    mObj.count++; mObj.masuk += masuk; mObj.keluar += keluar;
-    byMethod.set(met, mObj);
   });
 
   const days = Array.from(byDay.values()).sort((a, b) => b.dk.localeCompare(a.dk));
-  const methods = Array.from(byMethod.values()).sort((a, b) => b.masuk - a.masuk);
 
   const daySizeRaw = Number(_riwayatState.omsetDayPageSize);
   const dayPageSize = Number.isFinite(daySizeRaw) && daySizeRaw >= 0 ? (daySizeRaw === 0 ? 0 : Math.max(10, daySizeRaw)) : 30;
@@ -2031,32 +2085,39 @@ function _rw2RenderOmset(listEl, pagEl, rows) {
     ? days.slice((curDayPage - 1) * dayPageSize, curDayPage * dayPageSize)
     : days;
 
-  const methodRows = methods.map((m) =>
-    `<div class="flex items-center justify-between gap-2 py-2 border-b border-slate-100 last:border-0 text-xs"><span class="font-bold text-slate-700">${_rw2Esc(m.met)} <span class="text-[10px] text-slate-400">(${m.count})</span></span><div class="font-mono tabular-nums text-right"><span class="text-emerald-600 font-bold">+${_rw2Esc(_rw2Rp(m.masuk, false))}</span>${m.keluar > 0 ? ` <span class="text-rose-500 text-[10px]">-${_rw2Esc(_rw2Rp(m.keluar, false))}</span>` : ''}</div></div>`
-  ).join('');
-
-  const dayRows = pagedDays.map((d) =>
-    `<div class="flex items-center justify-between gap-2 py-2 border-b border-slate-100 last:border-0 text-xs"><span class="font-bold text-slate-700">${_rw2Esc(typeof _formatShortDateLabel === 'function' ? _formatShortDateLabel(d.dk) : d.dk)} <span class="text-[10px] text-slate-400">(${d.count})</span></span><div class="font-mono tabular-nums text-right"><span class="text-emerald-600 font-bold">+${_rw2Esc(_rw2Rp(d.masuk, false))}</span> <span class="text-rose-600 font-bold">-${_rw2Esc(_rw2Rp(d.keluar, false))}</span></div></div>`
-  ).join('');
+  const dayRows = pagedDays.map((d) => [
+    '<div class="flex items-center justify-between gap-3 py-2.5 border-b border-slate-100 last:border-0 text-xs">',
+    '  <div class="min-w-0">',
+    `    <span class="font-bold text-slate-700">${_rw2Esc(typeof _formatShortDateLabel === 'function' ? _formatShortDateLabel(d.dk) : d.dk)}</span>`,
+    `    <span class="text-[10px] text-slate-400 ml-1.5">(${d.salesCount || d.count} nota)</span>`,
+    d.sisa > 0 ? `    <span class="ml-1.5 px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 text-[10px] font-bold">Sisa ${_rw2Esc(_rw2Rp(d.sisa, false))}</span>` : '',
+    '  </div>',
+    '  <div class="font-mono tabular-nums text-right shrink-0">',
+    `    <span class="text-emerald-600 font-black">${_rw2Esc(_rw2Rp(d.omset))}</span>`,
+    '  </div>',
+    '</div>'
+  ].join('\n')).join('');
 
   const noticeHtml = useChunk
     ? `<div class="modern-card px-3.5 py-2 border border-amber-200 bg-amber-50 text-[11px] font-bold text-amber-800">Omset halaman ${curChunkPage}/${totalChunkPages}: transaksi ${(startIdx + 1).toLocaleString('id-ID')}–${endIdx.toLocaleString('id-ID')} dari ${totalRows.toLocaleString('id-ID')}. KPI di atas tetap total keseluruhan.</div>`
     : '';
 
   const dayHeader = (!useChunk && totalDayPages > 1)
-    ? `Omset Harian (Hal ${curDayPage}/${totalDayPages} • ${days.length.toLocaleString('id-ID')} hari)`
-    : `Omset Harian (Tanpa Transfer • ${days.length.toLocaleString('id-ID')} hari)`;
+    ? `Omset Penjualan Harian (Hal ${curDayPage}/${totalDayPages} • ${days.length.toLocaleString('id-ID')} hari)`
+    : `Omset Penjualan Harian (${days.length.toLocaleString('id-ID')} hari • ${salesTrxCount.toLocaleString('id-ID')} nota)`;
 
   listEl.innerHTML = [
     noticeHtml,
-    '<div class="grid grid-cols-1 lg:grid-cols-2 gap-3">',
+    '<div class="grid grid-cols-1 gap-3">',
     '  <div class="modern-card p-4 space-y-2">',
-    `    <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Omset Per Metode (${_rw2Esc(_rw2Rp(omsetMasuk - bebanKeluar))} bersih)</h3>`,
-    methodRows || '<p class="text-xs text-slate-400">Belum ada data.</p>',
-    '  </div>',
-    '  <div class="modern-card p-4 space-y-2">',
-    `    <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">${_rw2Esc(dayHeader)}</h3>`,
-    dayRows || '<p class="text-xs text-slate-400">Belum ada data.</p>',
+    '    <div class="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-slate-100">',
+    `      <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">${_rw2Esc(dayHeader)}</h3>`,
+    '      <div class="text-right font-mono tabular-nums">',
+    `        <span class="text-xs font-black text-emerald-700">Total Penjualan: ${_rw2Esc(_rw2Rp(totalPenjualan))}</span>`,
+    totalSisaPiutang > 0 ? `        <span class="block text-[10px] font-bold text-amber-700">Termasuk piutang belum lunas: ${_rw2Esc(_rw2Rp(totalSisaPiutang, false))}</span>` : '',
+    '      </div>',
+    '    </div>',
+    dayRows || '<p class="text-xs text-slate-400">Belum ada data penjualan.</p>',
     '  </div>',
     '</div>'
   ].join('\n');
@@ -2096,7 +2157,6 @@ function _rw2RenderOmset(listEl, pagEl, rows) {
     }
   }
 }
-
 function _rw2RenderRekapanFallback(listEl, pagEl, rows) {
   const itemMap = new Map();
   rows.forEach((r) => {
