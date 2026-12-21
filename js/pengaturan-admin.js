@@ -220,14 +220,23 @@ function _cfgRenderTokoTab() {
     const isAdminRow = Boolean(t.is_admin);
     const subParts = [t.alamat || '-'];
     if (t.nama && t.nama !== t.label_tampil) subParts.push('nama: ' + t.nama);
-    if (t.logo_url) subParts.push('logo kustom');
+    const logoUrl = String(t.logo_url || '').trim();
+    const isWebpLogo = /^data:image\/webp/i.test(logoUrl);
+    if (logoUrl) subParts.push(isWebpLogo ? 'logo WebP' : 'logo kustom');
+    const safeCardLogo = /^(data:image\/|https?:\/\/|[^:]+$)/i.test(logoUrl) ? logoUrl : '';
+    const thumbHtml = safeCardLogo
+      ? '<div class="w-10 h-10 rounded-xl bg-slate-100 border border-slate-200 overflow-hidden shrink-0 flex items-center justify-center p-0.5"><img src="' + _cfgAttr(safeCardLogo) + '" alt="Logo" class="w-full h-full object-contain" onerror="this.style.display=\'none\'"></div>'
+      : '<div class="w-10 h-10 rounded-xl bg-slate-100 border border-slate-200 shrink-0 flex items-center justify-center text-slate-400"><i data-lucide="store" class="w-4 h-4"></i></div>';
 
     return [
       '<div class="modern-card p-4 space-y-2">',
       '  <div class="flex items-start justify-between gap-2">',
-      '    <div class="min-w-0">',
-      '      <p class="text-sm font-black text-slate-800">' + _cfgEsc(t.label_tampil || t.nama || t.kode) + ' <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">' + _cfgEsc(t.kode) + '</span>' + (isAdminRow ? ' <span class="text-[9px] font-black px-1.5 py-0.5 rounded bg-slate-800 text-white uppercase">Admin</span>' : '') + '</p>',
-      '      <p class="text-[11px] text-slate-500 mt-0.5 break-words">' + _cfgEsc(subParts.join(' | ')) + '</p>',
+      '    <div class="flex items-start gap-2.5 min-w-0">',
+      '      ' + thumbHtml,
+      '      <div class="min-w-0">',
+      '        <p class="text-sm font-black text-slate-800">' + _cfgEsc(t.label_tampil || t.nama || t.kode) + ' <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">' + _cfgEsc(t.kode) + '</span>' + (isAdminRow ? ' <span class="text-[9px] font-black px-1.5 py-0.5 rounded bg-slate-800 text-white uppercase">Admin</span>' : '') + '</p>',
+      '        <p class="text-[11px] text-slate-500 mt-0.5 break-words">' + _cfgEsc(subParts.join(' | ')) + '</p>',
+      '      </div>',
       '    </div>',
       '    <span class="px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 ' + (aktif ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-500') + '">' + (aktif ? 'AKTIF' : 'NONAKTIF') + '</span>',
       '  </div>',
@@ -296,8 +305,231 @@ async function _cfgDeleteToko(kode) {
   showPengaturanAdmin('menu-container', 'toko');
 }
 
+function _cfgFormatBytes(bytes) {
+  const b = Math.max(0, Number(bytes || 0));
+  if (b < 1024) return b + ' B';
+  return (b / 1024).toFixed(b < 10240 ? 1 : 0) + ' KB';
+}
+
+function _cfgSafeLogoSrc(raw) {
+  const s = String(raw || '').trim();
+  return /^(data:image\/|https?:\/\/|[^:]+$)/i.test(s) ? s : '';
+}
+
+function _cfgUpdateTokoLogoPreview(rawUrl, infoText = '', tone = 'slate') {
+  const box = document.getElementById('tk-logo-preview');
+  const info = document.getElementById('tk-logo-info');
+  const btnClear = document.getElementById('tk-logo-clear-btn');
+  const safeSrc = _cfgSafeLogoSrc(rawUrl);
+
+  if (box) {
+    if (safeSrc) {
+      box.innerHTML = '';
+      const img = document.createElement('img');
+      img.src = safeSrc;
+      img.alt = 'Preview logo';
+      img.className = 'w-full h-full object-contain';
+      img.onerror = () => {
+        box.innerHTML = '<i data-lucide="image-off" class="w-5 h-5 text-rose-400"></i>';
+        if (typeof refreshIcons === 'function') refreshIcons(box);
+      };
+      box.appendChild(img);
+    } else {
+      box.innerHTML = '<i data-lucide="image" class="w-5 h-5 text-slate-400"></i>';
+      if (typeof refreshIcons === 'function') refreshIcons(box);
+    }
+  }
+  if (btnClear) btnClear.classList.toggle('hidden', !String(rawUrl || '').trim());
+  if (info) {
+    const toneCls = tone === 'emerald'
+      ? 'text-emerald-700'
+      : (tone === 'amber' ? 'text-amber-700' : (tone === 'rose' ? 'text-rose-600' : 'text-slate-500'));
+    info.className = 'text-[10px] font-medium mt-1 ' + toneCls;
+    info.textContent = infoText || '';
+  }
+}
+
+function _cfgCanvasToBlob(canvas, mime, quality) {
+  return new Promise((resolve) => {
+    if (typeof canvas.toBlob === 'function') {
+      canvas.toBlob((blob) => resolve(blob || null), mime, quality);
+    } else {
+      try {
+        const dUrl = canvas.toDataURL(mime, quality);
+        const parts = dUrl.split(',');
+        const bin = atob(parts[1] || '');
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        const matched = (parts[0].match(/:(.*?);/) || [])[1] || mime;
+        resolve(new Blob([arr], { type: matched }));
+      } catch (_) {
+        resolve(null);
+      }
+    }
+  });
+}
+
+function _cfgBlobToDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Gagal membaca hasil konversi gambar.'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function _cfgConvertImageToWebp(file, maxSide = 256) {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('File gambar tidak dapat dibaca. Gunakan PNG, JPG, atau WebP.'));
+      el.src = objectUrl;
+    });
+
+    const natW = img.naturalWidth || img.width || 0;
+    const natH = img.naturalHeight || img.height || 0;
+    if (!natW || !natH) throw new Error('Dimensi gambar tidak valid.');
+
+    const limit = Math.max(64, Math.min(512, Number(maxSide) || 256));
+    const scale = Math.min(limit / natW, limit / natH, 1);
+    const targetW = Math.max(1, Math.round(natW * scale));
+    const targetH = Math.max(1, Math.round(natH * scale));
+
+    // Step-down resize agar tepi logo tetap tajam saat gambar sumber sangat besar
+    let srcCanvas = img;
+    let curW = natW;
+    let curH = natH;
+    while (curW * 0.5 > targetW && curH * 0.5 > targetH) {
+      curW = Math.max(targetW, Math.round(curW * 0.5));
+      curH = Math.max(targetH, Math.round(curH * 0.5));
+      const tmp = document.createElement('canvas');
+      tmp.width = curW;
+      tmp.height = curH;
+      const tCtx = tmp.getContext('2d');
+      tCtx.imageSmoothingEnabled = true;
+      tCtx.imageSmoothingQuality = 'high';
+      tCtx.drawImage(srcCanvas, 0, 0, curW, curH);
+      srcCanvas = tmp;
+    }
+
+    const canvas = document.createElement('canvas');
+    canvas.width = targetW;
+    canvas.height = targetH;
+    const ctx = canvas.getContext('2d');
+    ctx.clearRect(0, 0, targetW, targetH);
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(srcCanvas, 0, 0, targetW, targetH);
+
+    const qualities = [0.85, 0.76, 0.68, 0.58, 0.48];
+    const targetMaxBytes = 28 * 1024;
+    let bestBlob = null;
+    let usedQuality = qualities[0];
+    for (const q of qualities) {
+      const blob = await _cfgCanvasToBlob(canvas, 'image/webp', q);
+      if (!blob) throw new Error('Konversi gambar di browser gagal.');
+      bestBlob = blob;
+      usedQuality = q;
+      if (blob.type !== 'image/webp' || blob.size <= targetMaxBytes) break;
+    }
+
+    const dataUrl = await _cfgBlobToDataUrl(bestBlob);
+    return {
+      dataUrl,
+      width: targetW,
+      height: targetH,
+      bytes: bestBlob.size,
+      origBytes: file.size,
+      mime: bestBlob.type,
+      quality: usedQuality
+    };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+async function _cfgOnTokoLogoFileChange(inputEl) {
+  const file = inputEl?.files?.[0];
+  if (!file) return;
+  if (!String(file.type || '').startsWith('image/')) {
+    _cfgToast('warning', 'Pilih file gambar (PNG, JPG, WebP, dll.).');
+    inputEl.value = '';
+    return;
+  }
+  if (file.size > 10 * 1024 * 1024) {
+    _cfgToast('warning', 'Ukuran file terlalu besar (maks. 10 MB).');
+    inputEl.value = '';
+    return;
+  }
+
+  const maxSide = parseInt(document.getElementById('tk-logo-size')?.value || '256', 10) || 256;
+  const saveBtn = document.querySelector('#adm-modal-footer button:last-child');
+  if (saveBtn) saveBtn.disabled = true;
+  _cfgUpdateTokoLogoPreview(document.getElementById('tk-logo')?.value || '', 'Mengonversi gambar ke WebP...', 'slate');
+
+  try {
+    const res = await _cfgConvertImageToWebp(file, maxSide);
+    const isWebp = res.mime === 'image/webp' && /^data:image\/webp/i.test(res.dataUrl);
+
+    if (res.bytes > 120 * 1024) {
+      _cfgToast('warning', 'Hasil kompresi masih besar (' + _cfgFormatBytes(res.bytes) + '). Coba pilih resolusi 128 atau 192 px.', 4500);
+    }
+
+    const hiddenEl = document.getElementById('tk-logo');
+    const manualEl = document.getElementById('tk-logo-url-manual');
+    if (hiddenEl) hiddenEl.value = res.dataUrl;
+    if (manualEl) manualEl.value = '';
+
+    const savedPct = res.origBytes > 0 ? Math.max(0, Math.round((1 - res.bytes / res.origBytes) * 100)) : 0;
+    const msg = (isWebp ? 'WebP siap disimpan: ' : 'Fallback PNG (browser tidak mendukung WebP): ')
+      + res.width + 'x' + res.height + ' px | '
+      + _cfgFormatBytes(res.origBytes) + ' -> ' + _cfgFormatBytes(res.bytes)
+      + (savedPct > 0 ? ' (-' + savedPct + '%)' : '')
+      + '. Klik Simpan Cabang.';
+
+    _cfgUpdateTokoLogoPreview(res.dataUrl, msg, isWebp ? 'emerald' : 'amber');
+    _cfgToast(isWebp ? 'success' : 'warning', isWebp ? 'Logo dikonversi ke WebP (' + _cfgFormatBytes(res.bytes) + '). Klik Simpan Cabang.' : 'Browser fallback ke PNG (' + _cfgFormatBytes(res.bytes) + '). Klik Simpan Cabang.', 3500);
+  } catch (err) {
+    _cfgUpdateTokoLogoPreview(document.getElementById('tk-logo')?.value || '', err.message || 'Gagal mengonversi logo.', 'rose');
+    _cfgToast('error', err.message || 'Gagal mengonversi logo.', 4000);
+  } finally {
+    if (saveBtn) saveBtn.disabled = false;
+    inputEl.value = '';
+  }
+}
+
+function _cfgOnTokoLogoManualInput(val) {
+  const clean = String(val || '').trim();
+  const hiddenEl = document.getElementById('tk-logo');
+  if (hiddenEl) hiddenEl.value = clean;
+  _cfgUpdateTokoLogoPreview(
+    clean,
+    clean ? 'Menggunakan URL/path manual. Klik Simpan Cabang untuk menerapkan.' : 'Logo dikosongkan. Nota akan memakai inisial cabang.',
+    'slate'
+  );
+}
+
+function _cfgClearTokoLogo() {
+  const hiddenEl = document.getElementById('tk-logo');
+  const manualEl = document.getElementById('tk-logo-url-manual');
+  const fileEl = document.getElementById('tk-logo-file');
+  if (hiddenEl) hiddenEl.value = '';
+  if (manualEl) manualEl.value = '';
+  if (fileEl) fileEl.value = '';
+  _cfgUpdateTokoLogoPreview('', 'Logo akan dihapus saat Anda menekan Simpan Cabang.', 'amber');
+}
+
 function _cfgEditTokoForm(kode) {
   const t = kode ? _cfgState.tokoRows.find((r) => String(r.kode) === String(kode)) : null;
+  const curLogo = String(t?.logo_url || '').trim();
+  const curIsData = /^data:image\//i.test(curLogo);
+  const curSafeLogo = _cfgSafeLogoSrc(curLogo);
+  const curEstBytes = curIsData ? Math.round(((curLogo.split(',')[1] || '').length * 3) / 4) : 0;
+  const curInfo = curIsData
+    ? 'Logo WebP/gambar tersimpan di Supabase (~' + _cfgFormatBytes(curEstBytes) + ').'
+    : (curLogo ? 'Path/URL aktif: ' + curLogo : 'Belum ada logo kustom.');
   if (typeof _ensureAdminModalHost === 'function') _ensureAdminModalHost();
   document.getElementById('adm-modal-title').innerHTML = t ? ('Edit Cabang (' + _cfgEsc(t.kode) + ')') : 'Tambah Cabang Baru';
   document.getElementById('adm-modal-body').innerHTML = [
@@ -311,10 +543,23 @@ function _cfgEditTokoForm(kode) {
     '</div>',
     '<div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Alamat</label><input id="tk-alamat" value="' + _cfgAttr(t?.alamat || '') + '" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"></div>',
     '<div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Tagline Nota</label><input id="tk-tagline" value="' + _cfgAttr(t?.tagline_nota || 'Digital Printing & Advertising') + '" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"></div>',
-    '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">',
-    '  <div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Logo URL (opsional)</label><input id="tk-logo" value="' + _cfgAttr(t?.logo_url || '') + '" placeholder="https://..." class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"></div>',
-    '  <div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Ikon Lucide (jika tanpa inisial)</label><input id="tk-ikon" value="' + _cfgAttr(t?.ikon_lucide || '') + '" placeholder="store / lock" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono"></div>',
+    '<div class="p-3 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">',
+    '  <div class="flex items-start gap-3">',
+    '    <div id="tk-logo-preview" class="w-14 h-14 rounded-xl bg-white border border-slate-200 flex items-center justify-center overflow-hidden shrink-0 p-1">' + (curSafeLogo ? '<img src="' + _cfgAttr(curSafeLogo) + '" alt="Preview logo" class="w-full h-full object-contain">' : '<i data-lucide="image" class="w-5 h-5 text-slate-400"></i>') + '</div>',
+    '    <div class="flex-1 min-w-0">',
+    '      <label class="block text-[10px] font-bold uppercase text-slate-600 mb-1.5">Logo Toko / Nota (Auto WebP)</label>',
+    '      <div class="flex flex-wrap items-center gap-1.5">',
+    '        <label class="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold cursor-pointer"><i data-lucide="upload" class="w-3.5 h-3.5"></i><span>Upload Logo</span><input type="file" id="tk-logo-file" accept="image/*" class="hidden" onchange="_cfgOnTokoLogoFileChange(this)"></label>',
+    '        <select id="tk-logo-size" class="px-2 py-1.5 rounded-lg bg-white border border-slate-200 text-[11px] font-bold text-slate-700 outline-none" title="Resolusi maksimal saat unggah"><option value="128">128 px</option><option value="192">192 px</option><option value="256" selected>256 px</option></select>',
+    '        <button type="button" id="tk-logo-clear-btn" onclick="_cfgClearTokoLogo()" class="' + (curLogo ? '' : 'hidden ') + 'px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 border border-rose-200 text-[11px] font-bold">Hapus</button>',
+    '      </div>',
+    '      <p id="tk-logo-info" class="text-[10px] font-medium mt-1 text-slate-500">' + _cfgEsc(curInfo) + '</p>',
+    '    </div>',
+    '  </div>',
+    '  <input type="hidden" id="tk-logo" value="' + _cfgAttr(curLogo) + '">',
+    '  <div><label class="block text-[9px] font-bold uppercase text-slate-400 mb-1">Atau URL / Path Logo Manual (opsional)</label><input id="tk-logo-url-manual" value="' + _cfgAttr(curIsData ? '' : curLogo) + '" oninput="_cfgOnTokoLogoManualInput(this.value)" placeholder="https://... atau icon-512x512.png" class="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-[11px] font-mono outline-none focus:ring-2 focus:ring-indigo-400"></div>',
     '</div>',
+    '<div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Ikon Lucide (jika tanpa inisial)</label><input id="tk-ikon" value="' + _cfgAttr(t?.ikon_lucide || '') + '" placeholder="store / lock" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono"></div>',
     '<div class="grid grid-cols-2 gap-2.5">',
     '  <div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Metode Cash Default</label><input id="tk-cash" value="' + _cfgAttr(t?.default_cash_metode || '') + '" placeholder="Cash Muflih Print" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono"></div>',
     '  <div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Label Cash Saldo</label><input id="tk-label-cash" value="' + _cfgAttr(t?.label_cash_saldo || 'M:') + '" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono"></div>',

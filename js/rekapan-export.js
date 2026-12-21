@@ -2671,7 +2671,7 @@ function _rxLoadLogoImageCached(url, timeoutMs = 1200) {
       }
     };
     const timer = setTimeout(() => finish(false), timeoutMs);
-    img.crossOrigin = 'anonymous';
+    if (!/^data:/i.test(cleanUrl)) img.crossOrigin = 'anonymous';
     img.decoding = 'async';
     img.onload = () => finish(true);
     img.onerror = () => finish(false);
@@ -2709,7 +2709,7 @@ function generateNotaHTML(trx, options = {}) {
   const useLogo = Boolean(options.allowLogo !== false && cfg.tampilkanLogo && cfg.logoUrl);
 
   const logoBlock = useLogo
-    ? `<img src="${_rxAttr(cfg.logoUrl)}" crossorigin="anonymous" alt="${_rxAttr(cfg.header)}" style="max-height:56px;max-width:160px;object-fit:contain;margin:0 auto 8px;display:block;">`
+    ? `<img src="${_rxAttr(cfg.logoUrl)}"${/^data:/i.test(cfg.logoUrl) ? '' : ' crossorigin="anonymous"'} alt="${_rxAttr(cfg.header)}" style="max-height:56px;max-width:160px;object-fit:contain;margin:0 auto 8px;display:block;">`
     : (cfg.inisial
         ? `<div style="width:46px;height:46px;border-radius:14px;background:${cfg.accentHex};color:#ffffff;font-weight:900;font-size:20px;display:flex;align-items:center;justify-content:center;margin:0 auto 8px;">${_rxEsc(cfg.inisial)}</div>`
         : '');
