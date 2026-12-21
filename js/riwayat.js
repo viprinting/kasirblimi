@@ -26,6 +26,24 @@ const _riwayatState = {
   sortBy: 'waktu_desc',      // 'waktu_desc' | 'waktu_asc' | 'nominal_desc'
   page: 1,
   pageSize: 30,
+  ringkasanScope: 'all',     // 'all' | 'chunk' (per 1000 transaksi)
+  ringkasanPage: 1,
+  ringkasanChunkSize: 1000,
+  omsetScope: 'all',         // 'all' | 'chunk' (per 1000 transaksi)
+  omsetChunkPage: 1,
+  omsetChunkSize: 1000,
+  omsetDayPage: 1,
+  omsetDayPageSize: 30,      // 30 | 60 | 100 | 1000 | 0 (semua)
+  rekapanPage: 1,
+  rekapanPageSize: 1000,     // 100 | 250 | 500 | 1000
+  isLoadingMore: false,
+  bgLoadedCount: 0,
+  bgTotalCount: 0,
+  bgError: '',
+  hasMoreServer: false,
+  _fetchSeq: 0,
+  _pendingSearch: null,
+  _bgRenderDeferred: false,
   allRows: [],               // raw data hasil fetch Supabase
   filteredRows: [],          // data lolos filter (termasuk kata sensitif non-admin)
   cacheStartIso: null,
@@ -558,6 +576,192 @@ function initRiwayatStructure(options = {}) {
 // ============================================================================
 // FETCH TRANSAKSI CHUNKING 1.000 BARIS (BEBAS BATAS SUPABASE)
 // ============================================================================
+function stopRiwayatBackgroundFetch() {
+  _riwayatState._fetchSeq = (Number(_riwayatState._fetchSeq) || 0) + 1;
+  _riwayatState.isLoadingMore = false;
+  _riwayatState.bgError = '';
+  if (typeof _rw2RenderBgProgressBanner === 'function') _rw2RenderBgProgressBanner();
+}
+window.stopRiwayatBackgroundFetch = stopRiwayatBackgroundFetch;
+
+function _rw2ScheduleDeferredBgRender(listEl) {
+  _riwayatState._bgRenderDeferred = true;
+  if (!listEl || listEl._rw2FocusOutBound) return;
+  listEl._rw2FocusOutBound = true;
+  listEl.addEventListener('focusout', () => {
+    setTimeout(() => {
+      if (!_riwayatState._bgRenderDeferred) return;
+      const ae = document.activeElement;
+      if (ae && listEl.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/i.test(ae.tagName)) return;
+      _riwayatState._bgRenderDeferred = false;
+      if (typeof window.renderRiwayat === 'function') window.renderRiwayat();
+    }, 120);
+  });
+}
+
+function _rw2SyncPiutangRows(rows) {
+  if (!Array.isArray(rows) || !rows.length || typeof _rw2GetPiutangCache !== 'function') return;
+  const pCache = _rw2GetPiutangCache();
+  for (const r of rows) {
+    if (r && r.id && Object.prototype.hasOwnProperty.call(r, '_piutang')) {
+      pCache.set(String(r.id), r._piutang || null);
+    }
+  }
+}
+
+async function _runRiwayatBackgroundFetch(ctx) {
+  const {
+    fetchSeq,
+    usedRpc,
+    BG_BATCH_SIZE,
+    HARD_MAX_ROWS,
+    fallbackChunkSize,
+    isoRange,
+    normIso,
+    pKategori,
+    pMetode,
+    pSearch,
+    pToko,
+    pShowDeleted,
+    pOnlyRevisi,
+    useAllRange,
+    silent,
+    initialOffset,
+    seenIds
+  } = ctx;
+
+  let offset = initialOffset;
+  let collected = ctx.collected;
+  let truncatedByGuard = false;
+  const serverTotal = Number(_riwayatState.serverTotalCount || 0);
+
+  try {
+    while (collected.length < HARD_MAX_ROWS) {
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      if (fetchSeq !== _riwayatState._fetchSeq) return;
+
+      const remaining = HARD_MAX_ROWS - collected.length;
+      let batchRows = [];
+      let hasMore = false;
+
+      if (usedRpc) {
+        const batchLimit = Math.min(BG_BATCH_SIZE, remaining);
+        const rpcParams = {
+          p_start:        normIso(isoRange.startIso),
+          p_end:          normIso(isoRange.endIso),
+          p_kategori:     pKategori,
+          p_metode:       pMetode,
+          p_search:       pSearch,
+          p_toko_kode:    pToko,
+          p_show_deleted: Boolean(pShowDeleted),
+          p_only_revisi:  Boolean(pOnlyRevisi),
+          p_limit:        batchLimit,
+          p_offset:       offset
+        };
+        let { data: rpcRes, error: rpcErr } = await supabaseClient.rpc('get_riwayat_transaksi', rpcParams);
+        if (fetchSeq !== _riwayatState._fetchSeq) return;
+        if (!rpcErr && typeof rpcRes === 'string') {
+          try { rpcRes = JSON.parse(rpcRes); } catch (_) {}
+        }
+        if (rpcErr) {
+          console.warn('[riwayat-bg] Gagal RPC batch offset', offset, rpcErr);
+          _riwayatState.bgError = String(rpcErr.message || 'Gagal memuat lanjutan');
+          _riwayatState.isLoadingMore = false;
+          _riwayatState.hasMoreServer = true;
+          if (typeof _rw2RenderBgProgressBanner === 'function') _rw2RenderBgProgressBanner();
+          return;
+        }
+        batchRows = Array.isArray(rpcRes?.rows) ? rpcRes.rows : [];
+        hasMore = Boolean(rpcRes?.has_more);
+        if (serverTotal > 0 && (offset + batchRows.length) >= serverTotal) {
+          hasMore = false;
+        }
+      } else {
+        const size = Math.min(fallbackChunkSize, remaining);
+        let query = supabaseClient
+          .from('transaksi')
+          .select('*')
+          .order('waktu', { ascending: false })
+          .range(offset, offset + size - 1);
+        if (isoRange.startIso) query = query.gte('waktu', isoRange.startIso);
+        if (isoRange.endIso) query = query.lte('waktu', isoRange.endIso);
+        const { data, error } = await query;
+        if (fetchSeq !== _riwayatState._fetchSeq) return;
+        if (error) {
+          console.warn('[riwayat-bg] Gagal fallback batch offset', offset, error);
+          _riwayatState.bgError = String(error.message || 'Gagal memuat lanjutan');
+          _riwayatState.isLoadingMore = false;
+          _riwayatState.hasMoreServer = true;
+          if (typeof _rw2RenderBgProgressBanner === 'function') _rw2RenderBgProgressBanner();
+          return;
+        }
+        batchRows = Array.isArray(data) ? data : [];
+        hasMore = batchRows.length >= size;
+      }
+
+      if (batchRows.length === 0) {
+        hasMore = false;
+      } else {
+        const uniqueNew = [];
+        for (const r of batchRows) {
+          if (r && r.id !== undefined && r.id !== null && r.id !== '') {
+            const key = String(r.id);
+            if (seenIds.has(key)) continue;
+            seenIds.add(key);
+          }
+          uniqueNew.push(r);
+        }
+        if (uniqueNew.length > 0) {
+          _rw2SyncPiutangRows(uniqueNew);
+          collected = collected.concat(uniqueNew);
+        }
+        offset += batchRows.length;
+      }
+
+      if (collected.length >= HARD_MAX_ROWS && hasMore) {
+        truncatedByGuard = true;
+        hasMore = false;
+      }
+
+      _riwayatState.allRows = collected;
+      _riwayatState.bgLoadedCount = collected.length;
+      _riwayatState.hasMoreServer = Boolean(hasMore || truncatedByGuard);
+      window.allTransactions = collected;
+      window.riwayatData = collected;
+
+      if (!hasMore) {
+        _riwayatState.isLoadingMore = false;
+        _riwayatState.bgError = '';
+        _riwayatState.cacheCoversAll = useAllRange && !pKategori && !pMetode && !pSearch && !pToko && !pShowDeleted && !pOnlyRevisi && !truncatedByGuard;
+        _riwayatState.lastFetchedAt = Date.now();
+        if (truncatedByGuard && !silent && typeof toast === 'function') {
+          toast('warning', `Dibatasi maks ${HARD_MAX_ROWS.toLocaleString('id-ID')} transaksi. Persempit rentang tanggal agar lebih akurat.`);
+        }
+      }
+
+      const listEl = document.getElementById('riwayat-list-container');
+      const ae = document.activeElement;
+      const isEditingListInput = Boolean(listEl && ae && listEl.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/i.test(ae.tagName));
+      if (isEditingListInput) {
+        _rw2ScheduleDeferredBgRender(listEl);
+        _applyFiltersAndRender({ skipListRender: true });
+      } else {
+        _riwayatState._bgRenderDeferred = false;
+        _applyFiltersAndRender();
+      }
+
+      if (!hasMore) break;
+    }
+  } catch (err) {
+    if (fetchSeq !== _riwayatState._fetchSeq) return;
+    console.warn('[riwayat-bg] Exception:', err);
+    _riwayatState.bgError = String(err?.message || err || 'Gangguan jaringan');
+    _riwayatState.isLoadingMore = false;
+    _riwayatState.hasMoreServer = true;
+    if (typeof _rw2RenderBgProgressBanner === 'function') _rw2RenderBgProgressBanner();
+  }
+}
+
 async function fetchTransactions(options = {}) {
   if (!supabaseClient) {
     if (typeof toast === 'function') toast('error', 'Perangkat sedang offline. Tidak bisa memuat riwayat.');
@@ -566,9 +770,10 @@ async function fetchTransactions(options = {}) {
 
   _ensureDefaultPeriodInitialized();
 
-  // Pengaman keras: maks 200 baris per tarikan RPC, maks 5000 baris total per muatan
-  const RPC_BATCH_SIZE = 200;
-  const MAX_TOTAL_ROWS = 5000;
+  // Tarik 1000 baris pertama agar loading cepat selesai; sisanya ditarik otomatis di latar belakang
+  const FIRST_BATCH_SIZE = 1000;
+  const BG_BATCH_SIZE = 1000;
+  const HARD_MAX_ROWS = 50000;
   const limitRaw = (typeof getSetting === 'function') ? getSetting('ui_config.chunk_fetch_limit', 1000) : 1000;
   const fallbackChunkSize = Math.max(100, Math.min(1000, Number(limitRaw) || 1000));
 
@@ -576,6 +781,12 @@ async function fetchTransactions(options = {}) {
   const isoRange = useAllRange
     ? { startIso: null, endIso: null }
     : _buildIsoRangeFromDateKeys(_riwayatState.dateStart, _riwayatState.dateEnd);
+
+  const normIso = (v) => {
+    if (!v) return null;
+    const d = new Date(v);
+    return Number.isNaN(d.getTime()) ? String(v) : d.toISOString();
+  };
 
   // Siapkan parameter filter server-side untuk RPC get_riwayat_transaksi
   const isAdmin = (typeof _isRiwayatAdmin === 'function') ? _isRiwayatAdmin() : false;
@@ -593,8 +804,13 @@ async function fetchTransactions(options = {}) {
   if (typeof _riwayatState.showDeleted !== 'boolean') _riwayatState.showDeleted = false;
   const pShowDeleted = _riwayatState.showDeleted;
   const pOnlyRevisi = Boolean(_riwayatState.onlyRevisi);
+
   const fetchSeq = (_riwayatState._fetchSeq = (Number(_riwayatState._fetchSeq) || 0) + 1);
   _riwayatState._pendingSearch = pSearch;
+  _riwayatState.isLoadingMore = false;
+  _riwayatState.bgError = '';
+  _riwayatState.bgLoadedCount = 0;
+  _riwayatState.bgTotalCount = 0;
 
   if (options.showLoading && typeof showLoading === 'function') {
     showLoading('Memuat riwayat transaksi...');
@@ -602,134 +818,111 @@ async function fetchTransactions(options = {}) {
   _riwayatState.isFetching = true;
 
   let collected = [];
-  let truncatedByGuard = false;
   let usedRpc = false;
+  let rpcMissing = false;
+  let firstHasMore = false;
+  let initialOffset = 0;
+  let bgPromise = null;
 
   try {
-    // 1. Jalur utama: RPC get_riwayat_transaksi (filter di Supabase + JOIN piutang + paginasi aman)
-    let offset = 0;
-    let rpcMissing = false;
+    // 1. Batch pertama RPC get_riwayat_transaksi (limit 1000)
+    const rpcParams = {
+      p_start:        normIso(isoRange.startIso),
+      p_end:          normIso(isoRange.endIso),
+      p_kategori:     pKategori,
+      p_metode:       pMetode,
+      p_search:       pSearch,
+      p_toko_kode:    pToko,
+      p_show_deleted: Boolean(pShowDeleted),
+      p_only_revisi:  Boolean(pOnlyRevisi),
+      p_limit:        FIRST_BATCH_SIZE,
+      p_offset:       0
+    };
+    let { data: rpcRes, error: rpcErr } = await supabaseClient.rpc('get_riwayat_transaksi', rpcParams);
+    if (!rpcErr && typeof rpcRes === 'string') {
+      try { rpcRes = JSON.parse(rpcRes); } catch (_) {}
+    }
 
-    while (collected.length < MAX_TOTAL_ROWS) {
-      const remaining = MAX_TOTAL_ROWS - collected.length;
-      const batchLimit = Math.min(RPC_BATCH_SIZE, remaining);
-
-      const normIso = (v) => {
-        if (!v) return null;
-        const d = new Date(v);
-        return Number.isNaN(d.getTime()) ? String(v) : d.toISOString();
-      };
-      const rpcParams = {
-        p_start:        normIso(isoRange.startIso),
-        p_end:          normIso(isoRange.endIso),
-        p_kategori:     pKategori,
-        p_metode:       pMetode,
-        p_search:       pSearch,
-        p_toko_kode:    pToko,
-        p_show_deleted: Boolean(pShowDeleted),
-        p_only_revisi:  Boolean(pOnlyRevisi),
-        p_limit:        batchLimit,
-        p_offset:       offset
-      };
-      let { data: rpcRes, error: rpcErr } = await supabaseClient.rpc('get_riwayat_transaksi', rpcParams);
-      if (!rpcErr && typeof rpcRes === 'string') {
-        try { rpcRes = JSON.parse(rpcRes); } catch (_) {}
-      }
-
-      if (rpcErr) {
-        const msg = String(rpcErr.message || '');
-        const code = String(rpcErr.code || '').toUpperCase();
-        if (code === 'PGRST202' || /could not find the function.*get_riwayat_transaksi/i.test(msg)) {
-          rpcMissing = true;
-          break;
-        }
+    if (rpcErr) {
+      const msg = String(rpcErr.message || '');
+      const code = String(rpcErr.code || '').toUpperCase();
+      if (code === 'PGRST202' || /could not find the function.*get_riwayat_transaksi/i.test(msg)) {
+        rpcMissing = true;
+      } else {
         console.error('[riwayat] Gagal RPC get_riwayat_transaksi:', rpcErr);
         if (!options.silent && typeof toast === 'function') {
           toast('error', `Gagal memuat riwayat: ${rpcErr.message}`);
         }
-        break;
+        return _riwayatState.allRows;
       }
-
+    } else {
       usedRpc = true;
-      if (offset === 0 && rpcRes && typeof rpcRes === 'object') {
+      if (rpcRes && typeof rpcRes === 'object') {
         _riwayatState.serverTotalCount = Number(rpcRes.total_count ?? 0);
         _riwayatState.serverSumMasuk   = Number(rpcRes.sum_masuk ?? 0);
         _riwayatState.serverSumKeluar  = Number(rpcRes.sum_keluar ?? 0);
       }
       const rows = Array.isArray(rpcRes?.rows) ? rpcRes.rows : [];
       if (rows.length === 0) {
-        if (offset === 0) {
-          console.warn('[riwayat] RPC 0 rows:', { rpcParams, total_count: rpcRes?.total_count, has_more: rpcRes?.has_more });
-        }
-        break;
+        console.warn('[riwayat] RPC 0 rows:', { rpcParams, total_count: rpcRes?.total_count, has_more: rpcRes?.has_more });
       }
-
-      collected = collected.concat(rows);
-      offset += rows.length;
-
-      const hasMore = Boolean(rpcRes?.has_more);
-      if (!hasMore) break;
-      if (collected.length >= MAX_TOTAL_ROWS) {
-        truncatedByGuard = true;
-        break;
+      collected = rows;
+      initialOffset = rows.length;
+      firstHasMore = Boolean(rpcRes?.has_more) && rows.length > 0 && rows.length < HARD_MAX_ROWS;
+      if (Number(_riwayatState.serverTotalCount) > 0 && initialOffset >= Number(_riwayatState.serverTotalCount)) {
+        firstHasMore = false;
+      }
+      if (firstHasMore && rows.length < FIRST_BATCH_SIZE) {
+        console.info(`[riwayat] RPC get_riwayat_transaksi mengembalikan ${rows.length} baris (batas SQL server belum 1000). Sisa ditarik bertahap di latar belakang.`);
       }
     }
 
-    // 2. Jalur cadangan jika RPC belum dipasang di Supabase (tetap pakai batas aman MAX_TOTAL_ROWS)
+    // 2. Jalur cadangan jika RPC belum dipasang di Supabase (batch pertama 1000 baris)
     if (rpcMissing && !usedRpc) {
-      let from = 0;
-      collected = [];
-      while (collected.length < MAX_TOTAL_ROWS) {
-        const remaining = MAX_TOTAL_ROWS - collected.length;
-        const size = Math.min(fallbackChunkSize, remaining);
-        let query = supabaseClient
-          .from('transaksi')
-          .select('*')
-          .order('waktu', { ascending: false })
-          .range(from, from + size - 1);
+      let query = supabaseClient
+        .from('transaksi')
+        .select('*')
+        .order('waktu', { ascending: false })
+        .range(0, fallbackChunkSize - 1);
 
-        if (isoRange.startIso) query = query.gte('waktu', isoRange.startIso);
-        if (isoRange.endIso) query = query.lte('waktu', isoRange.endIso);
+      if (isoRange.startIso) query = query.gte('waktu', isoRange.startIso);
+      if (isoRange.endIso) query = query.lte('waktu', isoRange.endIso);
 
-        const { data, error } = await query;
-        if (error) {
-          console.error('[riwayat] Gagal fetch transaksi (fallback):', error);
-          if (!options.silent && typeof toast === 'function') {
-            toast('error', `Gagal memuat riwayat: ${error.message}`);
-          }
-          break;
+      const { data, error } = await query;
+      if (error) {
+        console.error('[riwayat] Gagal fetch transaksi (fallback):', error);
+        if (!options.silent && typeof toast === 'function') {
+          toast('error', `Gagal memuat riwayat: ${error.message}`);
         }
-        if (!Array.isArray(data) || data.length === 0) break;
-        collected = collected.concat(data);
-        if (data.length < size) break;
-        from += size;
-        if (collected.length >= MAX_TOTAL_ROWS) {
-          truncatedByGuard = true;
-          break;
-        }
+        return _riwayatState.allRows;
       }
-    }
-
-    // Sinkronkan data _piutang dari RPC ke cache agar detail modal & badge langsung akurat
-    if (typeof _rw2GetPiutangCache === 'function') {
-      const pCache = _rw2GetPiutangCache();
-      for (const r of collected) {
-        if (r && r.id && Object.prototype.hasOwnProperty.call(r, '_piutang')) {
-          pCache.set(String(r.id), r._piutang || null);
-        }
-      }
-    }
-
-    if (truncatedByGuard && !options.silent && typeof toast === 'function') {
-      toast('warning', `Dibatasi maks ${MAX_TOTAL_ROWS.toLocaleString('id-ID')} transaksi. Persempit rentang tanggal agar lebih akurat.`);
+      const rows = Array.isArray(data) ? data : [];
+      collected = rows;
+      initialOffset = rows.length;
+      firstHasMore = rows.length >= fallbackChunkSize && rows.length < HARD_MAX_ROWS;
+      _riwayatState.serverTotalCount = 0;
     }
 
     if (fetchSeq !== _riwayatState._fetchSeq) {
       return _riwayatState.allRows;
     }
 
+    const seenIds = new Set();
+    const dedupedFirst = [];
+    for (const r of collected) {
+      if (r && r.id !== undefined && r.id !== null && r.id !== '') {
+        const key = String(r.id);
+        if (seenIds.has(key)) continue;
+        seenIds.add(key);
+      }
+      dedupedFirst.push(r);
+    }
+    collected = dedupedFirst;
+
+    _rw2SyncPiutangRows(collected);
+
     _riwayatState.allRows = collected;
-    _riwayatState.cacheCoversAll = useAllRange && !pKategori && !pMetode && !pSearch && !pToko && !pShowDeleted && !pOnlyRevisi && !truncatedByGuard;
+    _riwayatState.cacheCoversAll = useAllRange && !pKategori && !pMetode && !pSearch && !pToko && !pShowDeleted && !pOnlyRevisi && !firstHasMore;
     _riwayatState.cacheStartIso = isoRange.startIso;
     _riwayatState.cacheEndIso = isoRange.endIso;
     _riwayatState.cacheSearch = pSearch;
@@ -739,7 +932,10 @@ async function fetchTransactions(options = {}) {
     _riwayatState.cacheShowDeleted = Boolean(pShowDeleted);
     _riwayatState.cacheOnlyRevisi = Boolean(pOnlyRevisi);
     _riwayatState.lastFetchedAt = Date.now();
-    _riwayatState.hasMoreServer = Boolean(truncatedByGuard || ((Number(_riwayatState.serverTotalCount) || 0) > collected.length));
+    _riwayatState.hasMoreServer = Boolean(firstHasMore);
+    _riwayatState.isLoadingMore = Boolean(firstHasMore);
+    _riwayatState.bgLoadedCount = collected.length;
+    _riwayatState.bgTotalCount = usedRpc ? (Number(_riwayatState.serverTotalCount) || 0) : 0;
 
     // Sinkronkan alias global agar modul lain (ekspor Excel, nota, dashboard) dapat memakai
     window.allTransactions = collected;
@@ -747,7 +943,29 @@ async function fetchTransactions(options = {}) {
 
     updateRevisiBadge();
     _applyFiltersAndRender();
-    return collected;
+
+    if (firstHasMore) {
+      bgPromise = _runRiwayatBackgroundFetch({
+        fetchSeq,
+        usedRpc,
+        BG_BATCH_SIZE,
+        HARD_MAX_ROWS,
+        fallbackChunkSize,
+        isoRange,
+        normIso,
+        pKategori,
+        pMetode,
+        pSearch,
+        pToko,
+        pShowDeleted,
+        pOnlyRevisi,
+        useAllRange,
+        silent: Boolean(options.silent),
+        initialOffset,
+        seenIds,
+        collected
+      });
+    }
   } finally {
     if (fetchSeq === _riwayatState._fetchSeq) {
       _riwayatState.isFetching = false;
@@ -757,6 +975,12 @@ async function fetchTransactions(options = {}) {
       hideLoading();
     }
   }
+
+  if (options.waitAll && bgPromise) {
+    await bgPromise;
+    return _riwayatState.allRows;
+  }
+  return collected;
 }
 
 // ============================================================================
@@ -774,7 +998,7 @@ function _rowMatchesCategory(row, selectedCats, normalizedMaster) {
   });
 }
 
-function _applyFiltersAndRender() {
+function _applyFiltersAndRender(options = {}) {
   const hiddenKeywords = _getHiddenKeywordsNonAdmin();
   const normCats = _getNormalizedFilterCategories();
   const qLower = String(_riwayatState.search || '').trim().toLowerCase();
@@ -874,6 +1098,11 @@ function _applyFiltersAndRender() {
   _syncRiwayatToolbarState();
   updateRevisiBadge();
 
+  if (options && options.skipListRender) {
+    _rw2RenderKpiStrip(rows);
+    if (typeof _rw2RenderBgProgressBanner === 'function') _rw2RenderBgProgressBanner();
+    return;
+  }
   if (typeof window.renderRiwayat === 'function') {
     window.renderRiwayat();
   }
@@ -909,9 +1138,18 @@ async function setFilter(keyOrPatch, value = undefined, options = {}) {
     }
   });
 
-  // Reset halaman ke 1 saat kriteria filter berubah (kecuali saat pindah halaman)
-  if (!Object.prototype.hasOwnProperty.call(patch, 'page')) {
+  // Reset halaman ke 1 saat kriteria filter berubah (kecuali saat pindah halaman / ukuran hal / ganti mode)
+  const _isPagOnly = Object.keys(patch).every((k) => [
+    'page', 'pageSize', 'ringkasanPage', 'ringkasanScope',
+    'omsetChunkPage', 'omsetScope', 'omsetDayPage', 'omsetDayPageSize',
+    'rekapanPage', 'rekapanPageSize', 'viewMode'
+  ].includes(k));
+  if (!_isPagOnly) {
     _riwayatState.page = 1;
+    _riwayatState.ringkasanPage = 1;
+    _riwayatState.omsetChunkPage = 1;
+    _riwayatState.omsetDayPage = 1;
+    _riwayatState.rekapanPage = 1;
   }
 
   // Jika user keluar dari filter kategori spesifik, bersihkan info tooltip aktif
@@ -966,7 +1204,7 @@ async function setFilter(keyOrPatch, value = undefined, options = {}) {
   const needBlockingFetch = Boolean(
     options.forceFetch ||
     mustFetchAll ||
-    (dateChanged && !_isRangeCoveredByCache(_riwayatState.period, _riwayatState.dateStart, _riwayatState.dateEnd))
+    (dateChanged && (_riwayatState.isLoadingMore || !_isRangeCoveredByCache(_riwayatState.period, _riwayatState.dateStart, _riwayatState.dateEnd)))
   );
   if (needBlockingFetch || _needServerRefetch) {
     await fetchTransactions({ showLoading: needBlockingFetch, force: Boolean(options.forceFetch) });
@@ -1453,21 +1691,122 @@ function _rw2RenderEmpty(listEl, pagEl) {
   if (typeof refreshIcons === 'function') refreshIcons(listEl);
 }
 
-function _rw2RenderPagination(pagEl, totalRows) {
-  if (!pagEl) return;
-  const pageSize = Math.max(10, Number(_riwayatState.pageSize || 30));
-  const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
-  if (totalPages <= 1) { pagEl.innerHTML = ''; return; }
-  const cur = Math.min(Math.max(1, _riwayatState.page), totalPages);
-  pagEl.innerHTML = [
-    '<div class="flex items-center justify-between gap-2 modern-card p-3">',
-    `  <button type="button" onclick="setRiwayatPage(${cur - 1})" ${cur <= 1 ? 'disabled' : ''} class="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold disabled:opacity-40">Sebelumnya</button>`,
-    `  <span class="text-xs font-bold text-slate-600">Halaman ${cur} / ${totalPages} (${totalRows} data)</span>`,
-    `  <button type="button" onclick="setRiwayatPage(${cur + 1})" ${cur >= totalPages ? 'disabled' : ''} class="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold disabled:opacity-40">Berikutnya</button>`,
+function _rw2GetBgProgressEl() {
+  let el = document.getElementById('riwayat-bg-progress');
+  if (el) return el;
+  const listEl = document.getElementById('riwayat-list-container');
+  if (!listEl || !listEl.parentNode) return null;
+  el = document.createElement('div');
+  el.id = 'riwayat-bg-progress';
+  el.className = 'hidden';
+  listEl.parentNode.insertBefore(el, listEl);
+  return el;
+}
+
+function _rw2RenderBgProgressBanner() {
+  const el = _rw2GetBgProgressEl();
+  if (!el) return;
+  if (_riwayatState.isLoadingMore) {
+    const loaded = Number(_riwayatState.bgLoadedCount || (_riwayatState.allRows || []).length || 0);
+    const total = Number(_riwayatState.bgTotalCount || _riwayatState.serverTotalCount || 0);
+    const hasPct = total > 0 && total >= loaded;
+    const pct = hasPct ? Math.min(99, Math.round((loaded / total) * 100)) : 0;
+    const text = hasPct
+      ? `Memuat data lanjutan di latar belakang: ${loaded.toLocaleString('id-ID')} / ${total.toLocaleString('id-ID')} transaksi (${pct}%)`
+      : `Memuat data lanjutan di latar belakang: ${loaded.toLocaleString('id-ID')} transaksi dimuat...`;
+    el.className = 'modern-card px-3.5 py-2.5 border border-blue-200 bg-blue-50/80 space-y-1.5';
+    el.innerHTML = [
+      '<div class="flex flex-wrap items-center justify-between gap-2">',
+      '  <div class="flex items-center gap-2 min-w-0">',
+      '    <span class="w-3.5 h-3.5 rounded-full border-2 border-blue-600 border-t-transparent animate-spin shrink-0"></span>',
+      `    <span class="text-xs font-bold text-blue-800 truncate">${_rw2Esc(text)}</span>`,
+      '  </div>',
+      '  <button type="button" onclick="stopRiwayatBackgroundFetch()" class="px-2.5 py-1 rounded-lg bg-white hover:bg-blue-100 border border-blue-200 text-blue-700 text-[11px] font-bold shrink-0">Hentikan</button>',
+      '</div>',
+      '<div class="w-full h-1.5 rounded-full bg-blue-100 overflow-hidden">',
+      `  <div class="h-full rounded-full bg-blue-600 transition-all duration-300" style="width:${hasPct ? pct : 65}%"></div>`,
+      '</div>'
+    ].join('\n');
+    return;
+  }
+  if (_riwayatState.bgError) {
+    const loaded = Number((_riwayatState.allRows || []).length || 0);
+    el.className = 'modern-card px-3.5 py-2.5 border border-amber-200 bg-amber-50 flex flex-wrap items-center justify-between gap-2';
+    el.innerHTML = [
+      `  <span class="text-xs font-bold text-amber-800">Penarikan latar belakang berhenti di ${loaded.toLocaleString('id-ID')} transaksi: ${_rw2Esc(_riwayatState.bgError)}</span>`,
+      '  <div class="flex items-center gap-1.5 shrink-0">',
+      '    <button type="button" onclick="fetchTransactions({ force: true, showLoading: false })" class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold">Muat Ulang</button>',
+      '    <button type="button" onclick="_riwayatState.bgError=\'\';_rw2RenderBgProgressBanner()" class="px-2 py-1 rounded-lg bg-white border border-amber-200 text-amber-700 text-[11px] font-bold">Tutup</button>',
+      '  </div>'
+    ].join('\n');
+    return;
+  }
+  el.className = 'hidden';
+  el.innerHTML = '';
+}
+window._rw2RenderBgProgressBanner = _rw2RenderBgProgressBanner;
+
+function _rw2BuildPagBarHtml(cfg) {
+  const totalPages = Math.max(1, Number(cfg.totalPages || 1));
+  const cur = Math.min(Math.max(1, Number(cfg.page || 1)), totalPages);
+  const showAlways = Boolean(cfg.showAlways);
+  if (!showAlways && totalPages <= 1) return '';
+
+  const sizeOptsHtml = Array.isArray(cfg.pageSizeOptions) && cfg.pageSizeOptions.length && cfg.onSizeFn
+    ? `<select onchange="${cfg.onSizeFn}(Number(this.value))" class="px-2 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 outline-none focus:ring-2 focus:ring-blue-500">` +
+        cfg.pageSizeOptions.map((opt) => {
+          const val = Number(opt);
+          const lbl = val === 0 ? (cfg.zeroLabel || 'Semua') : `${val.toLocaleString('id-ID')} / hal`;
+          const sel = Number(cfg.pageSize) === val ? ' selected' : '';
+          return `<option value="${val}"${sel}>${_rw2Esc(lbl)}</option>`;
+        }).join('') +
+      '</select>'
+    : '';
+
+  const navHtml = totalPages > 1
+    ? [
+        '<div class="flex items-center gap-1.5">',
+        `  <button type="button" onclick="${cfg.onPageFn}(1)" ${cur <= 1 ? 'disabled' : ''} class="px-2 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold disabled:opacity-40" title="Halaman Pertama">&laquo;</button>`,
+        `  <button type="button" onclick="${cfg.onPageFn}(${cur - 1})" ${cur <= 1 ? 'disabled' : ''} class="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold disabled:opacity-40">Sebelumnya</button>`,
+        '  <span class="inline-flex items-center gap-1 text-xs font-bold text-slate-600 px-1">',
+        '    <span>Hal</span>',
+        `    <input type="number" min="1" max="${totalPages}" value="${cur}" onchange="${cfg.onPageFn}(Number(this.value))" class="w-14 px-1.5 py-1 rounded-lg border border-slate-200 bg-white text-center text-xs font-black text-slate-800 outline-none focus:ring-2 focus:ring-blue-500">`,
+        `    <span>/ ${totalPages.toLocaleString('id-ID')}</span>`,
+        '  </span>',
+        `  <button type="button" onclick="${cfg.onPageFn}(${cur + 1})" ${cur >= totalPages ? 'disabled' : ''} class="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold disabled:opacity-40">Berikutnya</button>`,
+        `  <button type="button" onclick="${cfg.onPageFn}(${totalPages})" ${cur >= totalPages ? 'disabled' : ''} class="px-2 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold disabled:opacity-40" title="Halaman Terakhir">&raquo;</button>`,
+        '</div>'
+      ].join('\n')
+    : '';
+
+  return [
+    '<div class="modern-card p-3 flex flex-wrap items-center justify-between gap-2">',
+    `  <span class="text-xs font-bold text-slate-600">${_rw2Esc(cfg.totalLabel || '')}</span>`,
+    navHtml,
+    `  <div class="flex flex-wrap items-center gap-1.5">${sizeOptsHtml}${cfg.extraHtml || ''}</div>`,
     '</div>'
   ].join('\n');
 }
 
+function _rw2RenderPagination(pagEl, totalRows) {
+  if (!pagEl) return;
+  const pageSize = Math.max(10, Number(_riwayatState.pageSize || 30));
+  const totalPages = Math.max(1, Math.ceil(totalRows / pageSize));
+  const cur = Math.min(Math.max(1, Number(_riwayatState.page || 1)), totalPages);
+  _riwayatState.page = cur;
+  const start = totalRows > 0 ? ((cur - 1) * pageSize + 1) : 0;
+  const end = Math.min(totalRows, cur * pageSize);
+  pagEl.innerHTML = _rw2BuildPagBarHtml({
+    page: cur,
+    totalPages,
+    totalLabel: `Menampilkan ${start.toLocaleString('id-ID')}–${end.toLocaleString('id-ID')} dari ${totalRows.toLocaleString('id-ID')} transaksi`,
+    pageSize,
+    pageSizeOptions: [30, 50, 100, 250, 500, 1000],
+    onPageFn: 'setRiwayatPage',
+    onSizeFn: 'setRiwayatPageSize',
+    showAlways: totalRows > 1000
+  });
+}
 function _rw2RenderNormalOrRincian(listEl, pagEl, rows, detailed) {
   const pageSize = Math.max(10, Number(_riwayatState.pageSize || 30));
   const start = (Math.max(1, _riwayatState.page) - 1) * pageSize;
@@ -1552,9 +1891,24 @@ function _rw2RenderNormalOrRincian(listEl, pagEl, rows, detailed) {
 }
 
 function _rw2RenderRingkasan(listEl, pagEl, rows) {
-  if (pagEl) pagEl.innerHTML = '';
+  const totalRows = rows.length;
+  const chunkSize = Math.max(100, Number(_riwayatState.ringkasanChunkSize || 1000));
+  const canChunk = totalRows > 1000;
+  if (!canChunk && _riwayatState.ringkasanScope !== 'all') {
+    _riwayatState.ringkasanScope = 'all';
+    _riwayatState.ringkasanPage = 1;
+  }
+  const useChunk = canChunk && _riwayatState.ringkasanScope === 'chunk';
+  const totalPages = Math.max(1, Math.ceil(totalRows / chunkSize));
+  const curPage = Math.min(Math.max(1, Number(_riwayatState.ringkasanPage || 1)), totalPages);
+  _riwayatState.ringkasanPage = curPage;
+
+  const startIdx = (curPage - 1) * chunkSize;
+  const endIdx = Math.min(totalRows, startIdx + chunkSize);
+  const activeRows = useChunk ? rows.slice(startIdx, endIdx) : rows;
+
   const map = new Map();
-  rows.forEach((r) => {
+  activeRows.forEach((r) => {
     if (_rw2IsDeleted(r)) return;
     const kat = String(r.kategori || 'LAINNYA').trim().toUpperCase();
     const cur = map.get(kat) || { kat, count: 0, masuk: 0, keluar: 0 };
@@ -1564,9 +1918,30 @@ function _rw2RenderRingkasan(listEl, pagEl, rows) {
     map.set(kat, cur);
   });
   const list = Array.from(map.values()).sort((a, b) => Math.max(b.masuk, b.keluar) - Math.max(a.masuk, a.keluar));
-  if (!list.length) { _rw2RenderEmpty(listEl, pagEl); return; }
+  const noticeHtml = useChunk
+    ? `<div class="modern-card px-3.5 py-2 border border-amber-200 bg-amber-50 text-[11px] font-bold text-amber-800">Ringkasan halaman ${curPage}/${totalPages}: transaksi ${(startIdx + 1).toLocaleString('id-ID')}–${endIdx.toLocaleString('id-ID')} dari ${totalRows.toLocaleString('id-ID')}. KPI di atas tetap total keseluruhan.</div>`
+    : '';
 
-  listEl.innerHTML = '<div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">' + list.map((g, i) => {
+  if (!list.length) {
+    if (useChunk) {
+      listEl.innerHTML = noticeHtml + '<div class="modern-card p-6 text-center text-xs font-bold text-slate-500">Semua transaksi pada halaman ini berstatus terhapus. Gunakan tombol navigasi di bawah untuk pindah halaman atau lihat Semua.</div>';
+      if (pagEl) {
+        pagEl.innerHTML = _rw2BuildPagBarHtml({
+          page: curPage,
+          totalPages,
+          totalLabel: `Bagian ${curPage}/${totalPages}: baris ${(startIdx + 1).toLocaleString('id-ID')}–${endIdx.toLocaleString('id-ID')} dari ${totalRows.toLocaleString('id-ID')} trx`,
+          onPageFn: 'setRingkasanPage',
+          extraHtml: `<button type="button" onclick="setRingkasanScope('all')" class="px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold">Semua (${totalRows.toLocaleString('id-ID')})</button>`,
+          showAlways: true
+        });
+      }
+      return;
+    }
+    _rw2RenderEmpty(listEl, pagEl);
+    return;
+  }
+
+  listEl.innerHTML = noticeHtml + '<div class="grid grid-cols-1 md:grid-cols-2 gap-2.5">' + list.map((g, i) => {
     const net = g.masuk - g.keluar;
     return [
       `<button type="button" data-kat-idx="${i}" onclick="filterByCategoryFromSummary(this.getAttribute('data-kat'))" data-kat="${escapeAttr(g.kat)}" class="modern-card p-4 text-left hover:border-blue-300 transition-all space-y-1.5">`,
@@ -1579,16 +1954,54 @@ function _rw2RenderRingkasan(listEl, pagEl, rows) {
       '</button>'
     ].join('\n');
   }).join('\n') + '</div>';
+
+  if (pagEl) {
+    if (!canChunk) {
+      pagEl.innerHTML = '';
+    } else if (useChunk) {
+      pagEl.innerHTML = _rw2BuildPagBarHtml({
+        page: curPage,
+        totalPages,
+        totalLabel: `Bagian ${curPage}/${totalPages}: baris ${(startIdx + 1).toLocaleString('id-ID')}–${endIdx.toLocaleString('id-ID')} dari ${totalRows.toLocaleString('id-ID')} trx`,
+        onPageFn: 'setRingkasanPage',
+        extraHtml: `<button type="button" onclick="setRingkasanScope('all')" class="px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold">Semua (${totalRows.toLocaleString('id-ID')})</button>`,
+        showAlways: true
+      });
+    } else {
+      pagEl.innerHTML = _rw2BuildPagBarHtml({
+        page: 1,
+        totalPages: 1,
+        totalLabel: `Ringkasan gabungan seluruh ${totalRows.toLocaleString('id-ID')} transaksi (${list.length} kategori, cocok KPI)`,
+        extraHtml: `<button type="button" onclick="setRingkasanScope('chunk')" class="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold">Bagi per 1.000 (${totalPages} hal)</button>`,
+        showAlways: true
+      });
+    }
+  }
 }
 
 function _rw2RenderOmset(listEl, pagEl, rows) {
-  if (pagEl) pagEl.innerHTML = '';
+  const totalRows = rows.length;
+  const chunkSize = Math.max(100, Number(_riwayatState.omsetChunkSize || 1000));
+  const canChunk = totalRows > 1000;
+  if (!canChunk && _riwayatState.omsetScope !== 'all') {
+    _riwayatState.omsetScope = 'all';
+    _riwayatState.omsetChunkPage = 1;
+  }
+  const useChunk = canChunk && _riwayatState.omsetScope === 'chunk';
+  const totalChunkPages = Math.max(1, Math.ceil(totalRows / chunkSize));
+  const curChunkPage = Math.min(Math.max(1, Number(_riwayatState.omsetChunkPage || 1)), totalChunkPages);
+  _riwayatState.omsetChunkPage = curChunkPage;
+
+  const startIdx = (curChunkPage - 1) * chunkSize;
+  const endIdx = Math.min(totalRows, startIdx + chunkSize);
+  const activeRows = useChunk ? rows.slice(startIdx, endIdx) : rows;
+
   const byDay = new Map();
   const byMethod = new Map();
   let omsetMasuk = 0;
   let bebanKeluar = 0;
 
-  rows.forEach((r) => {
+  activeRows.forEach((r) => {
     if (_rw2IsDeleted(r) || _rw2IsTransfer(r)) return;
     const dk = _toLocalDateKey(r.waktu) || 'Tanpa Tanggal';
     const masuk = Number(r.masuk || 0);
@@ -1609,30 +2022,82 @@ function _rw2RenderOmset(listEl, pagEl, rows) {
   const days = Array.from(byDay.values()).sort((a, b) => b.dk.localeCompare(a.dk));
   const methods = Array.from(byMethod.values()).sort((a, b) => b.masuk - a.masuk);
 
+  const daySizeRaw = Number(_riwayatState.omsetDayPageSize);
+  const dayPageSize = Number.isFinite(daySizeRaw) && daySizeRaw >= 0 ? (daySizeRaw === 0 ? 0 : Math.max(10, daySizeRaw)) : 30;
+  const totalDayPages = (!useChunk && dayPageSize > 0) ? Math.max(1, Math.ceil(days.length / dayPageSize)) : 1;
+  const curDayPage = Math.min(Math.max(1, Number(_riwayatState.omsetDayPage || 1)), totalDayPages);
+  _riwayatState.omsetDayPage = curDayPage;
+  const pagedDays = (!useChunk && dayPageSize > 0)
+    ? days.slice((curDayPage - 1) * dayPageSize, curDayPage * dayPageSize)
+    : days;
+
   const methodRows = methods.map((m) =>
     `<div class="flex items-center justify-between gap-2 py-2 border-b border-slate-100 last:border-0 text-xs"><span class="font-bold text-slate-700">${_rw2Esc(m.met)} <span class="text-[10px] text-slate-400">(${m.count})</span></span><div class="font-mono tabular-nums text-right"><span class="text-emerald-600 font-bold">+${_rw2Esc(_rw2Rp(m.masuk, false))}</span>${m.keluar > 0 ? ` <span class="text-rose-500 text-[10px]">-${_rw2Esc(_rw2Rp(m.keluar, false))}</span>` : ''}</div></div>`
   ).join('');
 
-  const dayRows = days.map((d) =>
+  const dayRows = pagedDays.map((d) =>
     `<div class="flex items-center justify-between gap-2 py-2 border-b border-slate-100 last:border-0 text-xs"><span class="font-bold text-slate-700">${_rw2Esc(typeof _formatShortDateLabel === 'function' ? _formatShortDateLabel(d.dk) : d.dk)} <span class="text-[10px] text-slate-400">(${d.count})</span></span><div class="font-mono tabular-nums text-right"><span class="text-emerald-600 font-bold">+${_rw2Esc(_rw2Rp(d.masuk, false))}</span> <span class="text-rose-600 font-bold">-${_rw2Esc(_rw2Rp(d.keluar, false))}</span></div></div>`
   ).join('');
 
+  const noticeHtml = useChunk
+    ? `<div class="modern-card px-3.5 py-2 border border-amber-200 bg-amber-50 text-[11px] font-bold text-amber-800">Omset halaman ${curChunkPage}/${totalChunkPages}: transaksi ${(startIdx + 1).toLocaleString('id-ID')}–${endIdx.toLocaleString('id-ID')} dari ${totalRows.toLocaleString('id-ID')}. KPI di atas tetap total keseluruhan.</div>`
+    : '';
+
+  const dayHeader = (!useChunk && totalDayPages > 1)
+    ? `Omset Harian (Hal ${curDayPage}/${totalDayPages} • ${days.length.toLocaleString('id-ID')} hari)`
+    : `Omset Harian (Tanpa Transfer • ${days.length.toLocaleString('id-ID')} hari)`;
+
   listEl.innerHTML = [
+    noticeHtml,
     '<div class="grid grid-cols-1 lg:grid-cols-2 gap-3">',
     '  <div class="modern-card p-4 space-y-2">',
     `    <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Omset Per Metode (${_rw2Esc(_rw2Rp(omsetMasuk - bebanKeluar))} bersih)</h3>`,
     methodRows || '<p class="text-xs text-slate-400">Belum ada data.</p>',
     '  </div>',
     '  <div class="modern-card p-4 space-y-2">',
-    '    <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">Omset Harian (Tanpa Transfer)</h3>',
+    `    <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-500">${_rw2Esc(dayHeader)}</h3>`,
     dayRows || '<p class="text-xs text-slate-400">Belum ada data.</p>',
     '  </div>',
     '</div>'
   ].join('\n');
+
+  if (pagEl) {
+    if (useChunk) {
+      pagEl.innerHTML = _rw2BuildPagBarHtml({
+        page: curChunkPage,
+        totalPages: totalChunkPages,
+        totalLabel: `Bagian ${curChunkPage}/${totalChunkPages}: baris ${(startIdx + 1).toLocaleString('id-ID')}–${endIdx.toLocaleString('id-ID')} dari ${totalRows.toLocaleString('id-ID')} trx`,
+        onPageFn: 'setOmsetChunkPage',
+        extraHtml: `<button type="button" onclick="setOmsetScope('all')" class="px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold">Semua (${totalRows.toLocaleString('id-ID')})</button>`,
+        showAlways: true
+      });
+    } else if (totalDayPages > 1 || canChunk) {
+      const toggleBtn = canChunk
+        ? `<button type="button" onclick="setOmsetScope('chunk')" class="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold">Per 1.000 trx (${totalChunkPages} hal)</button>`
+        : '';
+      const dStart = days.length > 0 ? ((curDayPage - 1) * (dayPageSize || days.length) + 1) : 0;
+      const dEnd = dayPageSize > 0 ? Math.min(days.length, curDayPage * dayPageSize) : days.length;
+      pagEl.innerHTML = _rw2BuildPagBarHtml({
+        page: curDayPage,
+        totalPages: totalDayPages,
+        totalLabel: totalDayPages > 1
+          ? `Omset Harian ${dStart}–${dEnd} dari ${days.length.toLocaleString('id-ID')} hari (${totalRows.toLocaleString('id-ID')} trx)`
+          : `Total gabungan ${totalRows.toLocaleString('id-ID')} transaksi (${days.length.toLocaleString('id-ID')} hari, cocok KPI)`,
+        pageSize: dayPageSize,
+        pageSizeOptions: days.length > 30 ? [30, 60, 100, 1000, 0] : [],
+        zeroLabel: 'Semua hari',
+        onPageFn: 'setOmsetDayPage',
+        onSizeFn: 'setOmsetDayPageSize',
+        extraHtml: toggleBtn,
+        showAlways: canChunk
+      });
+    } else {
+      pagEl.innerHTML = '';
+    }
+  }
 }
 
 function _rw2RenderRekapanFallback(listEl, pagEl, rows) {
-  if (pagEl) pagEl.innerHTML = '';
   const itemMap = new Map();
   rows.forEach((r) => {
     if (_rw2IsDeleted(r) || _rw2IsTransfer(r)) return;
@@ -1647,11 +2112,55 @@ function _rw2RenderRekapanFallback(listEl, pagEl, rows) {
   });
   const list = Array.from(itemMap.values()).sort((a, b) => b.total - a.total);
   if (!list.length) { _rw2RenderEmpty(listEl, pagEl); return; }
+
+  const pageSize = Math.max(50, Math.min(1000, Number(_riwayatState.rekapanPageSize || 1000)));
+  const totalPages = Math.max(1, Math.ceil(list.length / pageSize));
+  const cur = Math.min(Math.max(1, Number(_riwayatState.rekapanPage || 1)), totalPages);
+  _riwayatState.rekapanPage = cur;
+  const startIdx = (cur - 1) * pageSize;
+  const slice = list.slice(startIdx, startIdx + pageSize);
+
+  window._rekapanPaginationMeta = {
+    isGrouped: false,
+    page: cur,
+    pageSize,
+    totalPages,
+    totalItems: list.length,
+    totalGroups: 0,
+    sourceTrxCount: rows.length,
+    displayStart: startIdx + 1,
+    displayEnd: startIdx + slice.length
+  };
+
   listEl.innerHTML = '<div class="modern-card p-4 overflow-x-auto"><table class="w-full text-xs"><thead><tr class="text-left text-[10px] uppercase text-slate-400 border-b"><th class="pb-2">Nama Barang</th><th class="pb-2 text-right">Qty</th><th class="pb-2 text-right">Total</th></tr></thead><tbody>' +
-    list.map((it) => `<tr class="border-b border-slate-100 last:border-0"><td class="py-2 font-bold text-slate-700">${_rw2Esc(it.nm)}</td><td class="py-2 text-right font-mono">${it.qty}</td><td class="py-2 text-right font-mono font-black text-blue-600">${_rw2Esc(_rw2Rp(it.total))}</td></tr>`).join('') +
+    slice.map((it) => `<tr class="border-b border-slate-100 last:border-0"><td class="py-2 font-bold text-slate-700">${_rw2Esc(it.nm)}</td><td class="py-2 text-right font-mono">${it.qty}</td><td class="py-2 text-right font-mono font-black text-blue-600">${_rw2Esc(_rw2Rp(it.total))}</td></tr>`).join('') +
     '</tbody></table></div>';
+
+  _rw2RenderRekapanPaginationBar();
 }
 
+function _rw2RenderRekapanPaginationBar() {
+  const pagEl = document.getElementById('riwayat-pagination-container');
+  if (!pagEl || _riwayatState.viewMode !== 'rekapan') return;
+  const meta = window._rekapanPaginationMeta;
+  if (!meta) { pagEl.innerHTML = ''; return; }
+  const showAlways = Number(meta.sourceTrxCount || 0) > 1000 || Number(meta.totalItems || 0) > 1000;
+  const unitLabel = meta.isGrouped ? `item (${Number(meta.totalGroups || 0).toLocaleString('id-ID')} grup)` : 'item';
+  const totalLabel = meta.totalItems > 0
+    ? `Menampilkan ${Number(meta.displayStart || 0).toLocaleString('id-ID')}–${Number(meta.displayEnd || 0).toLocaleString('id-ID')} dari ${Number(meta.totalItems || 0).toLocaleString('id-ID')} ${unitLabel}`
+    : '';
+  pagEl.innerHTML = _rw2BuildPagBarHtml({
+    page: meta.page,
+    totalPages: meta.totalPages,
+    totalLabel,
+    pageSize: meta.pageSize,
+    pageSizeOptions: [100, 250, 500, 1000],
+    onPageFn: 'setRekapanPage',
+    onSizeFn: 'setRekapanPageSize',
+    showAlways
+  });
+}
+window._rw2RenderRekapanPaginationBar = _rw2RenderRekapanPaginationBar;
 function renderRiwayat() {
   const listEl = document.getElementById('riwayat-list-container');
   const pagEl = document.getElementById('riwayat-pagination-container');
@@ -1659,6 +2168,7 @@ function renderRiwayat() {
 
   const rows = Array.isArray(_riwayatState.filteredRows) ? _riwayatState.filteredRows : [];
   _rw2RenderKpiStrip(rows);
+  _rw2RenderBgProgressBanner();
 
   if (!rows.length) {
     _rw2RenderEmpty(listEl, pagEl);
@@ -1671,10 +2181,10 @@ function renderRiwayat() {
   } else if (mode === 'omset') {
     _rw2RenderOmset(listEl, pagEl, rows);
   } else if (mode === 'rekapan') {
-    if (pagEl) pagEl.innerHTML = '';
     if (typeof window.renderRekapanPenjualan === 'function') {
       try {
         window.renderRekapanPenjualan(listEl, rows);
+        _rw2RenderRekapanPaginationBar();
       } catch (err) {
         console.warn('[riwayat] renderRekapanPenjualan error:', err);
         _rw2RenderRekapanFallback(listEl, pagEl, rows);
@@ -1688,15 +2198,95 @@ function renderRiwayat() {
     _rw2RenderNormalOrRincian(listEl, pagEl, rows, false);
   }
 }
+function _rw2ScrollToListTop() {
+  const listEl = document.getElementById('riwayat-list-container');
+  if (listEl) listEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
 
 function setRiwayatPage(pageNum) {
   const pageSize = Math.max(10, Number(_riwayatState.pageSize || 30));
   const totalPages = Math.max(1, Math.ceil((_riwayatState.filteredRows || []).length / pageSize));
   _riwayatState.page = Math.min(Math.max(1, Number(pageNum || 1)), totalPages);
   renderRiwayat();
-  const listEl = document.getElementById('riwayat-list-container');
-  if (listEl) listEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  _rw2ScrollToListTop();
 }
+
+function setRiwayatPageSize(size) {
+  _riwayatState.pageSize = Math.max(10, Math.min(1000, Number(size) || 30));
+  _riwayatState.page = 1;
+  renderRiwayat();
+  _rw2ScrollToListTop();
+}
+
+function setRingkasanScope(scope) {
+  _riwayatState.ringkasanScope = scope === 'chunk' ? 'chunk' : 'all';
+  _riwayatState.ringkasanPage = 1;
+  renderRiwayat();
+  _rw2ScrollToListTop();
+}
+
+function setRingkasanPage(pageNum) {
+  const chunkSize = Math.max(100, Number(_riwayatState.ringkasanChunkSize || 1000));
+  const totalPages = Math.max(1, Math.ceil((_riwayatState.filteredRows || []).length / chunkSize));
+  _riwayatState.ringkasanScope = 'chunk';
+  _riwayatState.ringkasanPage = Math.min(Math.max(1, Number(pageNum || 1)), totalPages);
+  renderRiwayat();
+  _rw2ScrollToListTop();
+}
+
+function setOmsetScope(scope) {
+  _riwayatState.omsetScope = scope === 'chunk' ? 'chunk' : 'all';
+  _riwayatState.omsetChunkPage = 1;
+  renderRiwayat();
+  _rw2ScrollToListTop();
+}
+
+function setOmsetChunkPage(pageNum) {
+  const chunkSize = Math.max(100, Number(_riwayatState.omsetChunkSize || 1000));
+  const totalPages = Math.max(1, Math.ceil((_riwayatState.filteredRows || []).length / chunkSize));
+  _riwayatState.omsetScope = 'chunk';
+  _riwayatState.omsetChunkPage = Math.min(Math.max(1, Number(pageNum || 1)), totalPages);
+  renderRiwayat();
+  _rw2ScrollToListTop();
+}
+
+function setOmsetDayPage(pageNum) {
+  _riwayatState.omsetDayPage = Math.max(1, Number(pageNum || 1));
+  renderRiwayat();
+  _rw2ScrollToListTop();
+}
+
+function setOmsetDayPageSize(size) {
+  const n = Number(size);
+  _riwayatState.omsetDayPageSize = n === 0 ? 0 : Math.max(10, Math.min(1000, n || 30));
+  _riwayatState.omsetDayPage = 1;
+  renderRiwayat();
+  _rw2ScrollToListTop();
+}
+
+function setRekapanPage(pageNum) {
+  const maxPages = Math.max(1, Number(window._rekapanPaginationMeta?.totalPages || 1));
+  _riwayatState.rekapanPage = Math.min(Math.max(1, Number(pageNum || 1)), maxPages);
+  renderRiwayat();
+  _rw2ScrollToListTop();
+}
+
+function setRekapanPageSize(size) {
+  _riwayatState.rekapanPageSize = Math.max(50, Math.min(1000, Number(size) || 1000));
+  _riwayatState.rekapanPage = 1;
+  renderRiwayat();
+  _rw2ScrollToListTop();
+}
+
+window.setRiwayatPageSize = setRiwayatPageSize;
+window.setRingkasanScope = setRingkasanScope;
+window.setRingkasanPage = setRingkasanPage;
+window.setOmsetScope = setOmsetScope;
+window.setOmsetChunkPage = setOmsetChunkPage;
+window.setOmsetDayPage = setOmsetDayPage;
+window.setOmsetDayPageSize = setOmsetDayPageSize;
+window.setRekapanPage = setRekapanPage;
+window.setRekapanPageSize = setRekapanPageSize;
 
 function _rw2GetPiutangCache() {
   if (typeof window === 'undefined') return new Map();
@@ -2107,11 +2697,11 @@ window.deleteTransactionSoft = deleteTransactionSoft;
 // ============================================================================
 // MUAT BATCH LANJUTAN (>5000 BARIS) VIA RPC get_riwayat_transaksi
 // ============================================================================
-async function loadMoreRiwayatTransactions(batchSize = 200) {
+async function loadMoreRiwayatTransactions(batchSize = 1000) {
   if (!supabaseClient || _riwayatState.isFetching) return [];
   const currentRows = Array.isArray(_riwayatState.allRows) ? _riwayatState.allRows : [];
   const offset = currentRows.length;
-  const limit = Math.max(50, Math.min(200, Number(batchSize) || 200));
+  const limit = Math.max(50, Math.min(1000, Number(batchSize) || 1000));
 
   const useAllRange = (_riwayatState.period === 'semua');
   const isoRange = useAllRange

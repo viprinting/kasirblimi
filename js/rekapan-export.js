@@ -949,6 +949,66 @@ function renderRekapanPenjualan(targetContainer = null, rowsOverride = null) {
   });
 
   const isGrouped = _rekapanState.viewMode !== 'detail';
+  const _rkStateHost = (typeof _riwayatState !== 'undefined' && _riwayatState) ? _riwayatState : null;
+  const _rkPageSize = Math.max(50, Math.min(1000, Number(_rkStateHost?.rekapanPageSize || 1000)));
+  let _rkCurPage = Math.max(1, Number(_rkStateHost?.rekapanPage || 1));
+  const _rkSourceTrxCount = Array.isArray(rowsOverride)
+    ? rowsOverride.length
+    : (Array.isArray(_rkStateHost?.filteredRows) ? _rkStateHost.filteredRows.length : rows.length);
+  let _rkPagedGroups = groups;
+  let _rkPagedRows = rows;
+  let _rkTotalPages = 1;
+  let _rkDisplayStart = 0;
+  let _rkDisplayEnd = 0;
+
+  if (isGrouped) {
+    const _rkGroupPages = [];
+    let _curBucket = [];
+    let _curItemSum = 0;
+    groups.forEach((g) => {
+      const gLen = Math.max(1, Array.isArray(g.items) ? g.items.length : 1);
+      if (_curBucket.length > 0 && (_curItemSum + gLen) > _rkPageSize) {
+        _rkGroupPages.push({ groups: _curBucket, itemCount: _curItemSum });
+        _curBucket = [];
+        _curItemSum = 0;
+      }
+      _curBucket.push(g);
+      _curItemSum += gLen;
+    });
+    if (_curBucket.length > 0) _rkGroupPages.push({ groups: _curBucket, itemCount: _curItemSum });
+    _rkTotalPages = Math.max(1, _rkGroupPages.length);
+    if (_rkCurPage > _rkTotalPages) _rkCurPage = _rkTotalPages;
+    const _activeBucket = _rkGroupPages[_rkCurPage - 1] || { groups: [], itemCount: 0 };
+    _rkPagedGroups = _activeBucket.groups;
+    let _acc = 0;
+    for (let _pi = 0; _pi < _rkCurPage - 1; _pi++) _acc += _rkGroupPages[_pi].itemCount;
+    _rkDisplayStart = _activeBucket.itemCount > 0 ? (_acc + 1) : 0;
+    _rkDisplayEnd = _acc + _activeBucket.itemCount;
+  } else {
+    _rkTotalPages = Math.max(1, Math.ceil(rows.length / _rkPageSize));
+    if (_rkCurPage > _rkTotalPages) _rkCurPage = _rkTotalPages;
+    const _sIdx = (_rkCurPage - 1) * _rkPageSize;
+    _rkPagedRows = rows.slice(_sIdx, _sIdx + _rkPageSize);
+    _rkDisplayStart = _rkPagedRows.length > 0 ? (_sIdx + 1) : 0;
+    _rkDisplayEnd = _sIdx + _rkPagedRows.length;
+  }
+
+  if (_rkStateHost) {
+    _rkStateHost.rekapanPage = _rkCurPage;
+    _rkStateHost.rekapanPageSize = _rkPageSize;
+  }
+  window._rekapanPaginationMeta = {
+    isGrouped,
+    page: _rkCurPage,
+    pageSize: _rkPageSize,
+    totalPages: _rkTotalPages,
+    totalItems: rows.length,
+    totalGroups: groups.length,
+    sourceTrxCount: _rkSourceTrxCount,
+    displayStart: _rkDisplayStart,
+    displayEnd: _rkDisplayEnd
+  };
+
   let tableHeadHtml = '';
   let rowsHtml = '';
 
@@ -968,8 +1028,8 @@ function renderRekapanPenjualan(targetContainer = null, rowsOverride = null) {
       '</tr>'
     ].join('\n');
 
-    rowsHtml = groups.length
-      ? groups.map((g, gIdx) => {
+    rowsHtml = _rkPagedGroups.length
+      ? _rkPagedGroups.map((g, gIdx) => {
           const span = g.items.length;
           const groupBg = gIdx % 2 === 0 ? 'bg-white' : 'bg-slate-50/40';
           const custBadge = g.is_toko
@@ -1076,8 +1136,8 @@ function renderRekapanPenjualan(targetContainer = null, rowsOverride = null) {
       '</tr>'
     ].join('\n');
 
-    rowsHtml = rows.length
-      ? rows.map((r) => {
+    rowsHtml = _rkPagedRows.length
+      ? _rkPagedRows.map((r) => {
           const edited = _rekapanState.editedPrices.get(r.rowKey);
           const effPrice = edited ? Number(edited.newPrice) : Number(r.harga || 0);
           const effSubtotal = Number(r.qty || 0) * effPrice;
@@ -1248,6 +1308,7 @@ function renderRekapanPenjualan(targetContainer = null, rowsOverride = null) {
 
   syncCheckboxes(null);
   _updateRekapanKpiLive();
+  if (typeof window._rw2RenderRekapanPaginationBar === 'function') window._rw2RenderRekapanPaginationBar();
   if (typeof refreshIcons === 'function') refreshIcons(container);
 }
 
