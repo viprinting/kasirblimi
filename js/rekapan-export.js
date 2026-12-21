@@ -676,7 +676,7 @@ function buildGroupedRekapanGroups(rows, options = {}) {
 }
 
 function setRekapanViewMode(mode) {
-  _rekapanState.viewMode = (mode === 'detail') ? 'detail' : 'grouped';
+  _rekapanState.viewMode = 'grouped';
   renderRekapanPenjualan();
 }
 
@@ -1256,10 +1256,7 @@ function renderRekapanPenjualan(targetContainer = null, rowsOverride = null) {
     '',
     '    <div class="flex flex-col xl:flex-row gap-2.5 xl:items-center justify-between">',
     '      <div class="flex flex-wrap items-center gap-2 flex-1 min-w-0">',
-    '        <div class="inline-flex rounded-xl border border-slate-200 bg-slate-100 p-0.5 shrink-0">',
-    `          <button type="button" onclick="setRekapanViewMode('grouped')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all ${isGrouped ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}">Gabung Pelanggan</button>`,
-    `          <button type="button" onclick="setRekapanViewMode('detail')" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all ${!isGrouped ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500 hover:text-slate-700'}">Detail Item</button>`,
-    '        </div>',
+
     '        <div class="relative flex-1 min-w-[170px] max-w-xs">',
     '          <i data-lucide="search" class="absolute left-3 top-2.5 w-3.5 h-3.5 text-slate-400"></i>',
     `          <input type="text" id="rk-local-search" value="${_rxAttr(_rekapanState.filterKeyword)}" oninput="setRekapanFilterKeyword(this.value)" placeholder="Filter item / pelanggan / invoice..." class="w-full pl-8 pr-3 py-2 rounded-xl bg-slate-50 border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-blue-500">`,
