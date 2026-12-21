@@ -526,7 +526,7 @@ function initRiwayatStructure(options = {}) {
     '      <div class="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">',
     '        <div class="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 overflow-hidden">',
     '          <button type="button" onclick="shiftMonth(-1)" title="Bulan Sebelumnya" class="px-2.5 py-2.5 hover:bg-slate-200 text-slate-600 transition-colors"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>',
-    `          <button type="button" onclick="openDateModal()" id="rw-period-btn" class="px-2.5 sm:px-3 py-2 text-xs font-extrabold text-slate-700 hover:text-blue-700 whitespace-nowrap flex items-center gap-1.5"><i data-lucide="calendar" class="w-3.5 h-3.5 text-blue-600"></i><span id="rw-period-label">${escapeHtml(_getPeriodChipLabel())}</span></button>`,
+    `          <div class="inline-flex items-center gap-1 shrink-0" data-rw-day-shift="1"><button type="button" onclick="shiftRiwayatDay(-1)" title="Geser 1 hari mundur" class="px-2 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold whitespace-nowrap transition-all">-1 Hari</button><button type="button" onclick="shiftRiwayatDay(1)" title="Geser 1 hari maju" class="px-2 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold whitespace-nowrap transition-all">+1 Hari</button></div><button type="button" onclick="openDateModal()" id="rw-period-btn" class="px-2.5 sm:px-3 py-2 text-xs font-extrabold text-slate-700 hover:text-blue-700 whitespace-nowrap flex items-center gap-1.5"><i data-lucide="calendar" class="w-3.5 h-3.5 text-blue-600"></i><span id="rw-period-label">${escapeHtml(_getPeriodChipLabel())}</span></button>`,
     '          <button type="button" onclick="shiftMonth(1)" title="Bulan Berikutnya" class="px-2.5 py-2.5 hover:bg-slate-200 text-slate-600 transition-colors"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>',
     '        </div>',
     '        <button type="button" onclick="openAdvancedFilter()" class="inline-flex items-center gap-1.5 px-3 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 transition-all active:scale-95">',
@@ -1413,6 +1413,43 @@ function dismissCategoryTooltip() {
 // ============================================================================
 // DATE MODAL & SHIFT MONTH
 // ============================================================================
+async function shiftRiwayatDay(deltaDays) {
+  const step = Number(deltaDays) || 0;
+  if (!step) return;
+
+  _ensureDefaultPeriodInitialized();
+  const today = _getTodayDateKey();
+
+  let baseStart = _riwayatState.dateStart || today;
+  let baseEnd = _riwayatState.dateEnd || baseStart;
+
+  if (_riwayatState.period === 'kemarin') {
+    baseStart = _addDaysToDateKey(today, -1);
+    baseEnd = baseStart;
+  } else if (_riwayatState.period === 'bulan_ini' || _riwayatState.period === 'bulan_lalu') {
+    const rng = _getMonthRangeKeys(_riwayatState.monthKey || today.slice(0, 7));
+    baseStart = step < 0 ? rng.start : rng.end;
+    baseEnd = baseStart;
+  } else if (_riwayatState.period === 'semua') {
+    baseStart = today;
+    baseEnd = today;
+  }
+
+  const nextStart = _addDaysToDateKey(baseStart, step);
+  const nextEnd = _addDaysToDateKey(baseEnd, step);
+
+  await setFilter({
+    period: 'kustom',
+    dateStart: nextStart,
+    dateEnd: nextEnd,
+    monthKey: _getMonthKeyFromDateKey(nextStart),
+    page: 1,
+    omsetDayPage: 1,
+    ringkasanPage: 1,
+    rekapanPage: 1
+  });
+}
+window.shiftRiwayatDay = shiftRiwayatDay;
 function openDateModal() {
   _ensureRiwayatModalsExist();
   const modal = document.getElementById('modal-riwayat-date');
