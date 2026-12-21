@@ -133,7 +133,7 @@
         '**Apakah Stok Kembali Otomatis Saat Hapus / Retur / Refund?**\n' +
         '1. **Hapus dari Riwayat & Laporan (eksekusi khusus Administrator)**: tombol **Hapus** memanggil `hapus_transaksi` (minta alasan opsional), mengubah kategori menjadi `DIHAPUS`, menolkan nominal kas, dan **otomatis menyesuaikan stok & piutang/utang** (`Penjualan` mengembalikan stok & menghapus piutang; `Pembelian` membatalkan tambahan stok & menghapus utang; `Penerimaan Piutang`/`Pembayaran Utang` memulihkan sisa; `TRANSFER SALDO` ikut menghapus pasangan `-OUT` & `-IN`).\n' +
         '2. **Transaksi ber-resi**: diblokir dari hapus langsung bila terikat `resi_import_log` / `resi_return_log`; batalkan lewat alur resi/retur lebih dulu.\n' +
-        '3. **Retur Resi E-Commerce**: saat ini **belum** menambah stok otomatis; bila barang retur layak jual kembali, Administrator menyesuaikan stok manual di menu **Stok**.\n' +
+        '3. **Retur Resi E-Commerce**: otomatis menambah stok saat status retur `CONFIRMED`, tujuan `WAREHOUSE`, `condition` bukan `LOST`, dan `restocked_qty > 0`. Bila retur dibatalkan (`CANCELLED`), dihapus, dipindah ke `PARTNER_ADDRESS`, atau `restocked_qty` dikurangi, stok otomatis dibalik agar tidak dobel.\n' +
         '4. **Refund (Biaya / Operasional)**: hanya mencatat arus kas `KELUAR` dan **tidak** mengembalikan stok otomatis. Bila barang kembali layak jual, sesuaikan manual di menu **Stok**.'
     },
     {

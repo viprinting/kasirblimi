@@ -63,12 +63,12 @@ ALUR KERJA UTAMA:
      • Penerimaan Piutang / Pembayaran Utang: sisa_piutang / sisa_utang dipulihkan otomatis.
      • TRANSFER SALDO: kedua sisi pasangan (-OUT dan -IN) otomatis ikut ditandai DIHAPUS agar saldo antar dompet tetap seimbang.
      • Transaksi ber-resi (terhubung ke resi_import_log atau resi_return_log) diblokir dari hapus langsung dan harus dibatalkan lewat alur resi/retur terlebih dahulu.
-   - Retur Resi E-Commerce (resi_return_log / resi_return_items): saat ini BELUM menambah stok otomatis (validasi retur baru mengecek batas qty dan restocked_qty). Bila barang retur layak jual kembali, Administrator perlu menyesuaikan stok manual di menu Stok.
+   - Retur Resi E-Commerce (resi_return_log / resi_return_items): otomatis mengembalikan stok (keluar turun, sisa_stok naik) via trigger database saat status berubah menjadi CONFIRMED, tujuan retur WAREHOUSE, condition bukan LOST, dan restocked_qty > 0. Bila retur dibatalkan (CANCELLED), dihapus, diubah ke PARTNER_ADDRESS, atau restocked_qty dikurangi, penyesuaian stok otomatis dibalik agar tidak dobel.
    - Refund (PENGEMBALIAN_DANA di menu Biaya / Operasional): hanya mencatat arus kas KELUAR dan TIDAK otomatis mengembalikan stok (tidak membaca item/qty barang). Bila barang ikut kembali dan layak jual, stok disesuaikan manual oleh Administrator di menu Stok.
 
 CATATAN UMUM & PEMECAHAN MASALAH:
 - Kartu KPI Pemasukan menampilkan arus kas masuk/keluar nyata (mengecualikan DIHAPUS dan TRANSFER/PINDAH). Karena itu penjualan yang belum lunas (status "Sisa ...") wajar tampil +Rp 0 pada kas masuk hingga ada pembayaran.
-- Perbedaan dampak stok: hanya tombol Hapus di Riwayat & Laporan (transaksi non-resi) yang otomatis menyesuaikan stok; Refund di Biaya / Operasional dan Retur Resi E-Commerce saat ini belum menambah stok otomatis.
+- Perbedaan dampak stok: tombol Hapus di Riwayat & Laporan (transaksi non-resi) dan Retur Resi E-Commerce yang CONFIRMED ke WAREHOUSE (restocked_qty > 0, condition bukan LOST) otomatis menyesuaikan stok; Refund di Biaya / Operasional tetap hanya mencatat arus kas KELUAR dan belum menambah stok otomatis.
 - Setelah pembaruan aplikasi baru, lakukan hard refresh (Ctrl + Shift + R di desktop) atau tutup dan buka ulang PWA di HP agar versi terbaru dimuat.
 - Bila pengguna mengalami error teknis atau selisih angka, minta mereka menyebutkan: (1) cabang aktif, (2) peran kasir/admin, (3) menu/tab yang dibuka, dan (4) pesan error atau tangkapan layar.`;
 
