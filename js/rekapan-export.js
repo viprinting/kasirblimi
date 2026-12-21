@@ -892,7 +892,7 @@ function _updateRekapanKpiLive() {
   const totalNota = notaSet.size;
 
   if (elRowsLabel) elRowsLabel.textContent = isGrouped ? 'Nota / Pelanggan' : 'Total Baris Item';
-  if (elRows) elRows.textContent = (isGrouped ? totalNota : rows.length).toLocaleString('id-ID');
+  if (elRows) elRows.textContent = isGrouped ? `${totalNota.toLocaleString('id-ID')} / ${groupCount.toLocaleString('id-ID')}` : rows.length.toLocaleString('id-ID');
   if (elQty) elQty.textContent = totalQty.toLocaleString('id-ID');
   if (elOmset) elOmset.textContent = _rxRp(totalOmset);
   if (elEdited) elEdited.textContent = `${_rekapanState.selectedKeys.size} / ${_rekapanState.editedPrices.size}`;
