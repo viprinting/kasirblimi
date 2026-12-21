@@ -156,6 +156,7 @@ function _formatWaktuRiwayat(isoStr) {
 }
 
 function _ensureDefaultPeriodInitialized() {
+  if (_riwayatState.period === 'semua') return;
   if (_riwayatState.monthKey && _riwayatState.dateStart && _riwayatState.dateEnd) return;
   const today = _getTodayDateKey();
   _riwayatState.period = 'hari_ini';
@@ -592,6 +593,8 @@ async function fetchTransactions(options = {}) {
   if (typeof _riwayatState.showDeleted !== 'boolean') _riwayatState.showDeleted = false;
   const pShowDeleted = _riwayatState.showDeleted;
   const pOnlyRevisi = Boolean(_riwayatState.onlyRevisi);
+  const fetchSeq = (_riwayatState._fetchSeq = (Number(_riwayatState._fetchSeq) || 0) + 1);
+  _riwayatState._pendingSearch = pSearch;
 
   if (options.showLoading && typeof showLoading === 'function') {
     showLoading('Memuat riwayat transaksi...');
@@ -721,10 +724,20 @@ async function fetchTransactions(options = {}) {
       toast('warning', `Dibatasi maks ${MAX_TOTAL_ROWS.toLocaleString('id-ID')} transaksi. Persempit rentang tanggal agar lebih akurat.`);
     }
 
+    if (fetchSeq !== _riwayatState._fetchSeq) {
+      return _riwayatState.allRows;
+    }
+
     _riwayatState.allRows = collected;
-    _riwayatState.cacheCoversAll = useAllRange && !pKategori && !pMetode && !pSearch && !pOnlyRevisi && !truncatedByGuard;
+    _riwayatState.cacheCoversAll = useAllRange && !pKategori && !pMetode && !pSearch && !pToko && !pShowDeleted && !pOnlyRevisi && !truncatedByGuard;
     _riwayatState.cacheStartIso = isoRange.startIso;
     _riwayatState.cacheEndIso = isoRange.endIso;
+    _riwayatState.cacheSearch = pSearch;
+    _riwayatState.cacheKategori = pKategori;
+    _riwayatState.cacheMetode = pMetode;
+    _riwayatState.cacheTokoKode = pToko;
+    _riwayatState.cacheShowDeleted = Boolean(pShowDeleted);
+    _riwayatState.cacheOnlyRevisi = Boolean(pOnlyRevisi);
     _riwayatState.lastFetchedAt = Date.now();
     _riwayatState.hasMoreServer = Boolean(truncatedByGuard || ((Number(_riwayatState.serverTotalCount) || 0) > collected.length));
 
@@ -736,7 +749,10 @@ async function fetchTransactions(options = {}) {
     _applyFiltersAndRender();
     return collected;
   } finally {
-    _riwayatState.isFetching = false;
+    if (fetchSeq === _riwayatState._fetchSeq) {
+      _riwayatState.isFetching = false;
+      _riwayatState._pendingSearch = null;
+    }
     if (options.showLoading && typeof hideLoading === 'function') {
       hideLoading();
     }
@@ -909,9 +925,51 @@ async function setFilter(keyOrPatch, value = undefined, options = {}) {
     prevEnd !== _riwayatState.dateEnd
   );
 
+  const _nextSearchVal = String(_riwayatState.search || '').trim() || null;
+  const _selCats = Array.isArray(_riwayatState.categories) ? _riwayatState.categories.filter(Boolean) : [];
+  const _nextKatVal = (_selCats.length === 1) ? String(_selCats[0]).trim() : null;
+  const _selMethods = Array.isArray(_riwayatState.methods) ? _riwayatState.methods.filter(Boolean) : [];
+  const _nextMetVal = (_selMethods.length === 1) ? String(_selMethods[0]).trim() : null;
+  const _nextRevisiVal = Boolean(_riwayatState.onlyRevisi);
+  const _nextShowDelVal = Boolean(_riwayatState.showDeleted);
+  const _isAdm = (typeof _isRiwayatAdmin === 'function') ? _isRiwayatAdmin() : false;
+  const _shopO = (typeof _getRiwayatShopObj === 'function') ? _getRiwayatShopObj() : null;
+  const _rawTk = String(_riwayatState.tokoKode ?? (!_isAdm ? (_shopO?.kode || '') : '')).trim().toLowerCase();
+  const _nextTokoVal = (!_rawTk || _rawTk === 'semua' || _rawTk === 'all' || _isAdm) ? null : _rawTk;
+
+  const _cacheFilteredByServer = Boolean(
+    _riwayatState.cacheSearch ||
+    _riwayatState.cacheKategori ||
+    _riwayatState.cacheMetode ||
+    _riwayatState.cacheTokoKode ||
+    _riwayatState.cacheOnlyRevisi ||
+    _riwayatState.cacheShowDeleted
+  );
+  const _searchChanged = (_riwayatState.cacheSearch ?? null) !== _nextSearchVal;
+  const _inFlightSearchDiff = Boolean(_riwayatState.isFetching) && ((_riwayatState._pendingSearch ?? null) !== _nextSearchVal);
+  const _serverFilterChanged = (
+    _searchChanged ||
+    (_riwayatState.cacheKategori ?? null) !== _nextKatVal ||
+    (_riwayatState.cacheMetode ?? null) !== _nextMetVal ||
+    (_riwayatState.cacheTokoKode ?? null) !== _nextTokoVal ||
+    Boolean(_riwayatState.cacheOnlyRevisi) !== _nextRevisiVal ||
+    Boolean(_riwayatState.cacheShowDeleted) !== _nextShowDelVal
+  );
+  const _needSearchRefetch = _inFlightSearchDiff || (
+    _searchChanged && (Boolean(_riwayatState.cacheSearch) || Boolean(_riwayatState.hasMoreServer))
+  );
+  const _needServerRefetch = _needSearchRefetch || (
+    _serverFilterChanged && (_cacheFilteredByServer || _nextShowDelVal || Boolean(_riwayatState.hasMoreServer))
+  );
+
   const mustFetchAll = (_riwayatState.period === 'semua' && prevPeriod !== 'semua');
-  if (options.forceFetch || mustFetchAll || (dateChanged && !_isRangeCoveredByCache(_riwayatState.period, _riwayatState.dateStart, _riwayatState.dateEnd))) {
-    await fetchTransactions({ showLoading: true, force: Boolean(options.forceFetch) });
+  const needBlockingFetch = Boolean(
+    options.forceFetch ||
+    mustFetchAll ||
+    (dateChanged && !_isRangeCoveredByCache(_riwayatState.period, _riwayatState.dateStart, _riwayatState.dateEnd))
+  );
+  if (needBlockingFetch || _needServerRefetch) {
+    await fetchTransactions({ showLoading: needBlockingFetch, force: Boolean(options.forceFetch) });
     return;
   }
 
@@ -922,13 +980,21 @@ function onRiwayatSearchInput(val) {
   const clearBtn = document.getElementById('rw-search-clear');
   if (clearBtn) clearBtn.classList.toggle('hidden', !String(val || '').trim());
 
-  if (_riwayatSearchTimer) clearTimeout(_riwayatSearchTimer);
+  if (_riwayatSearchTimer) {
+    clearTimeout(_riwayatSearchTimer);
+    _riwayatSearchTimer = null;
+  }
   _riwayatSearchTimer = setTimeout(() => {
+    _riwayatSearchTimer = null;
     setFilter('search', String(val || ''));
   }, 180);
 }
 
 function onRiwayatSearchClear() {
+  if (_riwayatSearchTimer) {
+    clearTimeout(_riwayatSearchTimer);
+    _riwayatSearchTimer = null;
+  }
   const input = document.getElementById('rw-search-input');
   if (input) input.value = '';
   const clearBtn = document.getElementById('rw-search-clear');
