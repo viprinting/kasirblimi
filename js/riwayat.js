@@ -479,7 +479,8 @@ function initRiwayatStructure(options = {}) {
     { key: 'ringkasan', label: 'Ringkasan', icon: 'pie-chart' },
     { key: 'omset', label: 'Omset', icon: 'trending-up' },
     { key: 'rincian', label: 'Rincian Lengkap', icon: 'file-text' },
-    { key: 'rekapan', label: 'Rekapan Penjualan', icon: 'package' }
+    { key: 'rekapan', label: 'Rekapan Penjualan', icon: 'package' },
+    { key: 'barang_terjual', label: 'Barang Terjual', icon: 'boxes' }
   ];
 
   const modeTabsHtml = modes.map((m) => {
@@ -2252,6 +2253,193 @@ function _rw2RenderRekapanPaginationBar() {
   });
 }
 window._rw2RenderRekapanPaginationBar = _rw2RenderRekapanPaginationBar;
+const _barangTerjualState = {
+  keyword: '',
+  sortBy: 'qty_desc' // 'qty_desc' | 'total_desc' | 'nama_asc'
+};
+
+function _rw2ExtractSalesItemsForRekap(row) {
+  const kat = String(row?.kategori || '').trim().toLowerCase();
+  const tp = String(row?.tipe || '').trim().toUpperCase();
+  const isSales = kat === 'penjualan' || kat.includes('penjualan') || tp === 'PENJUALAN';
+  if (!isSales) return [];
+
+  const rawItems = (typeof _parseTrxDetailItems === 'function') ? _parseTrxDetailItems(row) : [];
+  if (Array.isArray(rawItems) && rawItems.length > 0) {
+    return rawItems.map((it) => {
+      const nama = String(it?.nama_barang ?? it?.nama ?? it?.item ?? it?.produk ?? row?.subjek ?? 'ITEM').trim() || 'ITEM';
+      const qty = Math.max(0, Number(it?.qty ?? it?.jumlah ?? 1) || 0);
+      const harga = Math.max(0, Number(it?.harga_satuan ?? it?.harga ?? it?.price ?? 0) || 0);
+      const rawSub = Number(it?.subtotal ?? it?.total);
+      const subtotal = Number.isFinite(rawSub) && rawSub >= 0 ? rawSub : (qty * harga);
+      return { nama, qty, subtotal };
+    });
+  }
+
+  const masuk = Math.max(0, Number(row?.masuk || 0));
+  const fallbackNama = String(row?.subjek || row?.keterangan || 'PENJUALAN').trim() || 'PENJUALAN';
+  return [{ nama: fallbackNama, qty: 1, subtotal: masuk }];
+}
+
+function setBarangTerjualKeyword(val) {
+  _barangTerjualState.keyword = String(val || '');
+  renderRiwayat();
+  const inp = document.getElementById('bt-local-search');
+  if (inp) {
+    inp.focus();
+    const len = inp.value.length;
+    inp.setSelectionRange(len, len);
+  }
+}
+window.setBarangTerjualKeyword = setBarangTerjualKeyword;
+
+function setBarangTerjualSort(val) {
+  _barangTerjualState.sortBy = ['qty_desc', 'total_desc', 'nama_asc'].includes(val) ? val : 'qty_desc';
+  renderRiwayat();
+}
+window.setBarangTerjualSort = setBarangTerjualSort;
+
+function copyBarangTerjualSummary() {
+  const rows = Array.isArray(_riwayatState.filteredRows) ? _riwayatState.filteredRows : [];
+  const map = new Map();
+  rows.forEach((r) => {
+    if (_rw2IsDeleted(r) || _rw2IsTransfer(r)) return;
+    const trxId = String(r?.id || r?.invoice || Math.random());
+    _rw2ExtractSalesItemsForRekap(r).forEach((it) => {
+      const key = it.nama.toUpperCase();
+      const cur = map.get(key) || { nama: it.nama, qty: 0, total: 0, notas: new Set() };
+      cur.qty += it.qty;
+      cur.total += it.subtotal;
+      cur.notas.add(trxId);
+      map.set(key, cur);
+    });
+  });
+  const list = Array.from(map.values()).sort((a, b) => b.qty - a.qty || b.total - a.total);
+  const kw = String(_barangTerjualState.keyword || '').trim().toLowerCase();
+  const filtered = kw ? list.filter((x) => x.nama.toLowerCase().includes(kw)) : list;
+  const totalQty = filtered.reduce((s, x) => s + x.qty, 0);
+  const totalRp = filtered.reduce((s, x) => s + x.total, 0);
+  const lines = [
+    '*REKAPAN BARANG TERJUAL*',
+    ...filtered.map((x, i) => `${i + 1}. ${x.nama} — ${x.qty.toLocaleString('id-ID')} pcs (${_rw2Rp(x.total)})`),
+    '',
+    `Total Jenis Barang: ${filtered.length.toLocaleString('id-ID')}`,
+    `Total Qty: ${totalQty.toLocaleString('id-ID')}`,
+    `Total Nilai: ${_rw2Rp(totalRp)}`
+  ];
+  const txt = lines.join('\n');
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(txt).then(() => {
+      if (typeof toast === 'function') toast('success', 'Rekapan barang terjual disalin ke clipboard.');
+    }).catch(() => {});
+  }
+}
+window.copyBarangTerjualSummary = copyBarangTerjualSummary;
+
+function _rw2RenderBarangTerjual(listEl, pagEl, rows) {
+  if (pagEl) pagEl.innerHTML = '';
+
+  const itemMap = new Map();
+  let salesTrxCount = 0;
+
+  rows.forEach((r) => {
+    if (_rw2IsDeleted(r) || _rw2IsTransfer(r)) return;
+    const items = _rw2ExtractSalesItemsForRekap(r);
+    if (!items.length) return;
+    salesTrxCount++;
+    const trxKey = String(r?.id || r?.invoice || salesTrxCount);
+
+    items.forEach((it) => {
+      const key = it.nama.toUpperCase();
+      const cur = itemMap.get(key) || {
+        nama: it.nama,
+        qty: 0,
+        total: 0,
+        notas: new Set()
+      };
+      cur.qty += it.qty;
+      cur.total += it.subtotal;
+      cur.notas.add(trxKey);
+      itemMap.set(key, cur);
+    });
+  });
+
+  let list = Array.from(itemMap.values());
+  const kw = String(_barangTerjualState.keyword || '').trim().toLowerCase();
+  if (kw) {
+    list = list.filter((it) => it.nama.toLowerCase().includes(kw));
+  }
+
+  const sortBy = _barangTerjualState.sortBy || 'qty_desc';
+  list.sort((a, b) => {
+    if (sortBy === 'total_desc') return b.total - a.total || b.qty - a.qty;
+    if (sortBy === 'nama_asc') return a.nama.localeCompare(b.nama, 'id', { sensitivity: 'base' });
+    return b.qty - a.qty || b.total - a.total;
+  });
+
+  const sumQty = list.reduce((s, it) => s + it.qty, 0);
+  const sumTotal = list.reduce((s, it) => s + it.total, 0);
+
+  const bodyRows = list.length
+    ? list.map((it, idx) => {
+        const notaCount = it.notas.size;
+        const avgPrice = it.qty > 0 ? Math.round(it.total / it.qty) : 0;
+        return [
+          '<tr class="border-b border-slate-100 hover:bg-slate-50/80 text-xs">',
+          `  <td class="py-2.5 px-3 text-slate-400 font-mono">${idx + 1}</td>`,
+          `  <td class="py-2.5 px-3 font-bold text-slate-800">${_rw2Esc(it.nama)}</td>`,
+          `  <td class="py-2.5 px-3 text-center text-slate-500 font-mono">${notaCount.toLocaleString('id-ID')}</td>`,
+          `  <td class="py-2.5 px-3 text-right font-mono font-black text-indigo-700">${it.qty.toLocaleString('id-ID')}</td>`,
+          `  <td class="py-2.5 px-3 text-right font-mono text-slate-600">${_rw2Esc(_rw2Rp(avgPrice, false))}</td>`,
+          `  <td class="py-2.5 px-3 text-right font-mono font-black text-emerald-700">${_rw2Esc(_rw2Rp(it.total))}</td>`,
+          '</tr>'
+        ].join('\n');
+      }).join('\n')
+    : '<tr><td colspan="6" class="py-8 text-center text-xs text-slate-400">Tidak ada barang terjual sesuai filter aktif.</td></tr>';
+
+  listEl.innerHTML = [
+    '<div class="modern-card p-4 space-y-3">',
+    '  <div class="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-100">',
+    '    <div>',
+    '      <h3 class="text-xs font-extrabold uppercase tracking-wider text-slate-700">Rekapan Barang Terjual (Sesuai Filter)</h3>',
+    `      <p class="text-[11px] text-slate-500 mt-0.5">${list.length.toLocaleString('id-ID')} jenis barang • ${salesTrxCount.toLocaleString('id-ID')} transaksi penjualan • Total Qty: <span class="font-bold text-slate-700">${sumQty.toLocaleString('id-ID')}</span></p>`,
+    '    </div>',
+    '    <div class="flex flex-wrap items-center gap-2">',
+    `      <input id="bt-local-search" type="text" value="${_rw2Esc(_barangTerjualState.keyword)}" oninput="setBarangTerjualKeyword(this.value)" placeholder="Cari nama barang..." class="px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs outline-none focus:ring-2 focus:ring-blue-500">`,
+    `      <select onchange="setBarangTerjualSort(this.value)" class="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold outline-none">`,
+    `        <option value="qty_desc" ${sortBy === 'qty_desc' ? 'selected' : ''}>Qty Terbanyak</option>`,
+    `        <option value="total_desc" ${sortBy === 'total_desc' ? 'selected' : ''}>Nominal Terbesar</option>`,
+    `        <option value="nama_asc" ${sortBy === 'nama_asc' ? 'selected' : ''}>Nama A–Z</option>`,
+    '      </select>',
+    '      <button type="button" onclick="copyBarangTerjualSummary()" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold">Salin Rekap</button>',
+    '    </div>',
+    '  </div>',
+    '  <div class="overflow-x-auto">',
+    '    <table class="w-full text-left border-collapse">',
+    '      <thead>',
+    '        <tr class="border-b border-slate-200 text-[10px] font-extrabold uppercase tracking-wider text-slate-400 bg-slate-50/70">',
+    '          <th class="py-2 px-3 w-12">#</th>',
+    '          <th class="py-2 px-3">Nama Barang</th>',
+    '          <th class="py-2 px-3 text-center w-24">Nota</th>',
+    '          <th class="py-2 px-3 text-right w-28">Total Qty</th>',
+    '          <th class="py-2 px-3 text-right w-32">Rata-rata</th>',
+    '          <th class="py-2 px-3 text-right w-36">Total Nilai</th>',
+    '        </tr>',
+    '      </thead>',
+    `      <tbody>${bodyRows}</tbody>`,
+    '      <tfoot>',
+    '        <tr class="bg-slate-50 font-black text-xs border-t-2 border-slate-200">',
+    '          <td colspan="3" class="py-2.5 px-3 text-slate-700">TOTAL</td>',
+    `          <td class="py-2.5 px-3 text-right font-mono text-indigo-800">${sumQty.toLocaleString('id-ID')}</td>`,
+    '          <td class="py-2.5 px-3"></td>',
+    `          <td class="py-2.5 px-3 text-right font-mono text-emerald-800">${_rw2Esc(_rw2Rp(sumTotal))}</td>`,
+    '        </tr>',
+    '      </tfoot>',
+    '    </table>',
+    '  </div>',
+    '</div>'
+  ].join('\n');
+}
 function renderRiwayat() {
   const listEl = document.getElementById('riwayat-list-container');
   const pagEl = document.getElementById('riwayat-pagination-container');
@@ -2283,6 +2471,8 @@ function renderRiwayat() {
     } else {
       _rw2RenderRekapanFallback(listEl, pagEl, rows);
     }
+  } else if (mode === 'barang_terjual') {
+    _rw2RenderBarangTerjual(listEl, pagEl, rows);
   } else if (mode === 'rincian') {
     _rw2RenderNormalOrRincian(listEl, pagEl, rows, true);
   } else {
