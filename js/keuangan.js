@@ -1328,6 +1328,7 @@ function _renderPiutangView(targetId = 'menu-container', errorMsg = '') {
     '      <p class="text-xs text-slate-500 mt-0.5">Pantau tagihan DP / belum lunas, terima pelunasan satuan atau sekaligus</p>',
     '    </div>',
     '    <div class="flex items-center gap-2">',
+    `      <button type="button" onclick="showCicilPelangganModal()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-sm transition-all active:scale-95"><i data-lucide="coins" class="w-3.5 h-3.5"></i><span>Cicil Pelanggan</span></button>`,
     `      <button type="button" id="btn-multi-piutang" onclick="showMultiPiutangModal()" ${selCount > 0 ? '' : 'disabled'} class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-black shadow-sm transition-all active:scale-95"><i data-lucide="layers" class="w-3.5 h-3.5"></i><span id="kw-piutang-multi-lbl">Lunasi Sekaligus (${selCount})</span></button>`,
     '      <button type="button" onclick="fetchPiutangList({ showLoading: true })" class="p-2 rounded-xl bg-slate-100 hover:bg-amber-50 text-slate-600 hover:text-amber-700 border border-slate-200" title="Segarkan"><i data-lucide="refresh-cw" class="w-4 h-4"></i></button>',
     '    </div>',
@@ -1444,6 +1445,228 @@ function _kwSendWaPiutang(id) {
   }
 }
 
+function _kwGetCustomerPiutangGroups() {
+  const groups = new Map();
+  (_keuanganState.piutangRows || []).forEach((r) => {
+    if (!r || r.isLunas || Number(r.sisa || 0) <= 0) return;
+    const name = String(r.pelanggan || r.subjek || 'PELANGGAN').trim() || 'PELANGGAN';
+    const key = name.toUpperCase();
+    const cur = groups.get(key) || { key, name, totalSisa: 0, items: [] };
+    cur.totalSisa += Number(r.sisa || 0);
+    cur.items.push(r);
+    groups.set(key, cur);
+  });
+  groups.forEach((g) => {
+    g.items.sort((a, b) => new Date(a.waktu || 0).getTime() - new Date(b.waktu || 0).getTime());
+  });
+  return Array.from(groups.values()).sort((a, b) => b.totalSisa - a.totalSisa);
+}
+
+function _kwAllocateCicilanFifo(items, nominal) {
+  let remaining = Math.max(0, Number(nominal || 0));
+  const allocations = [];
+  for (const r of (items || [])) {
+    if (remaining <= 0) break;
+    const sisa = Math.max(0, Number(r.sisa || 0));
+    if (sisa <= 0) continue;
+    const bayar = Math.min(sisa, remaining);
+    allocations.push({
+      id: r.id,
+      id_piutang: r.id,
+      id_penjualan: r.id_penjualan,
+      waktu: r.waktu,
+      sisaSebelum: sisa,
+      bayar,
+      sisaSesudah: Math.max(0, sisa - bayar)
+    });
+    remaining -= bayar;
+  }
+  return { allocations, unallocated: remaining };
+}
+
+function _kwUpdateCicilPreview() {
+  const groups = _kwGetCustomerPiutangGroups();
+  const selKey = String(document.getElementById('kw-cicil-cust')?.value || '');
+  const grp = groups.find((g) => g.key === selKey) || groups[0] || null;
+  const nominal = Math.max(0, _kwUnmask(document.getElementById('kw-cicil-nominal')?.value || 0));
+
+  const infoEl = document.getElementById('kw-cicil-info');
+  const prevEl = document.getElementById('kw-cicil-preview');
+  if (!grp) {
+    if (infoEl) infoEl.textContent = 'Tidak ada pelanggan dengan piutang aktif.';
+    if (prevEl) prevEl.innerHTML = '';
+    return;
+  }
+
+  const plan = _kwAllocateCicilanFifo(grp.items, nominal);
+  if (infoEl) {
+    infoEl.innerHTML = `Total Piutang Aktif: <strong class="text-amber-700">${_kwRp(grp.totalSisa)}</strong> (${grp.items.length} nota • FIFO terlama dulu)`;
+  }
+  if (prevEl) {
+    if (!nominal) {
+      prevEl.innerHTML = '<p class="text-[11px] text-slate-400">Masukkan nominal cicilan untuk melihat alokasi nota otomatis.</p>';
+    } else {
+      const rowsHtml = plan.allocations.slice(0, 8).map((a) =>
+        `<div class="flex items-center justify-between text-[11px] py-1 border-b border-slate-100 last:border-0"><span class="font-mono text-slate-600">${_kwEsc(a.id_penjualan || a.id)}</span><span class="font-mono font-bold text-emerald-700">-${_kwRp(a.bayar)} <span class="text-slate-400 font-normal">(sisa ${_kwRp(a.sisaSesudah)})</span></span></div>`
+      ).join('');
+      const moreNote = plan.allocations.length > 8
+        ? `<p class="text-[10px] text-slate-400 mt-1">+${plan.allocations.length - 8} nota lainnya</p>`
+        : '';
+      const warnNote = plan.unallocated > 0
+        ? `<p class="text-[10px] font-bold text-rose-600 mt-1">Nominal melebihi total piutang (${_kwRp(plan.unallocated)} tidak teralokasi).</p>`
+        : '';
+      prevEl.innerHTML = rowsHtml + moreNote + warnNote;
+    }
+  }
+}
+window._kwUpdateCicilPreview = _kwUpdateCicilPreview;
+
+function showCicilPelangganModal(prefillCustomer = '') {
+  const groups = _kwGetCustomerPiutangGroups();
+  if (!groups.length) {
+    _kwToast('info', 'Tidak ada piutang pelanggan yang belum lunas.', 3000);
+    return;
+  }
+
+  let initialKey = '';
+  if (prefillCustomer) {
+    initialKey = String(prefillCustomer).trim().toUpperCase();
+  } else if (_keuanganState.selectedPiutangIds.size > 0) {
+    const firstSel = _keuanganState.piutangRows.find((r) => _keuanganState.selectedPiutangIds.has(r.id));
+    if (firstSel) initialKey = String(firstSel.pelanggan || firstSel.subjek || '').trim().toUpperCase();
+  } else if (_keuanganState.piutangSearch) {
+    const q = String(_keuanganState.piutangSearch).trim().toUpperCase();
+    const match = groups.find((g) => g.name.toUpperCase().includes(q));
+    if (match) initialKey = match.key;
+  }
+  if (!groups.some((g) => g.key === initialKey)) initialKey = groups[0].key;
+
+  const titleEl = document.getElementById('modal-keuangan-single-title');
+  const bodyEl = document.getElementById('modal-keuangan-single-body');
+  const footEl = document.getElementById('modal-keuangan-single-footer');
+  if (!bodyEl || !footEl) return;
+
+  if (titleEl) titleEl.textContent = 'Cicil Total Piutang Pelanggan';
+  const optionsHtml = groups.map((g) =>
+    `<option value="${_kwAttr(g.key)}" ${g.key === initialKey ? 'selected' : ''}>${_kwEsc(g.name)} (${_kwRp(g.totalSisa)} • ${g.items.length} nota)</option>`
+  ).join('');
+
+  bodyEl.innerHTML = [
+    '<div class="space-y-3">',
+    '  <div>',
+    '    <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">Pilih Pelanggan</label>',
+    `    <select id="kw-cicil-cust" onchange="_kwUpdateCicilPreview()" class="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none">${optionsHtml}</select>`,
+    '  </div>',
+    '  <div id="kw-cicil-info" class="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs text-slate-700"></div>',
+    '  <div>',
+    '    <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">Nominal Cicilan (Rp)</label>',
+    '    <input id="kw-cicil-nominal" type="text" inputmode="numeric" oninput="this.value=_kwMaskInput(this.value);_kwUpdateCicilPreview()" placeholder="0" class="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-black font-mono outline-none focus:ring-2 focus:ring-indigo-500">',
+    '  </div>',
+    '  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">',
+    '    <div>',
+    '      <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">Metode Pembayaran</label>',
+    `      <select id="kw-cicil-metode" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none">${_kwBuildMethodOptionsHtml()}</select>`,
+    '    </div>',
+    '    <div>',
+    '      <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">Referensi / Catatan</label>',
+    '      <input id="kw-cicil-ref" type="text" placeholder="Opsional..." class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none">',
+    '    </div>',
+    '  </div>',
+    '  <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3">',
+    '    <p class="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">Rencana Alokasi FIFO</p>',
+    '    <div id="kw-cicil-preview"></div>',
+    '  </div>',
+    '</div>'
+  ].join('\n');
+
+  footEl.innerHTML = [
+    '<button type="button" onclick="_kwCloseModal(\'modal-keuangan-single\')" class="px-4 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-600 text-xs font-bold">Batal</button>',
+    '<button type="button" onclick="eksekusiCicilPelanggan()" class="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-lg shadow-indigo-500/20 active:scale-95 transition-all">Simpan Cicilan Pelanggan</button>'
+  ].join('\n');
+
+  _kwOpenModal('modal-keuangan-single');
+  _kwUpdateCicilPreview();
+}
+window.showCicilPelangganModal = showCicilPelangganModal;
+
+async function eksekusiCicilPelanggan() {
+  if (_keuanganState.isSubmitting) return false;
+  const groups = _kwGetCustomerPiutangGroups();
+  const selKey = String(document.getElementById('kw-cicil-cust')?.value || '');
+  const grp = groups.find((g) => g.key === selKey);
+  if (!grp) {
+    _kwToast('warning', 'Pilih pelanggan yang memiliki piutang aktif.', 3000);
+    return false;
+  }
+
+  const nominal = Math.max(0, _kwUnmask(document.getElementById('kw-cicil-nominal')?.value || 0));
+  if (nominal <= 0) {
+    _kwToast('warning', 'Nominal cicilan harus lebih dari 0.', 3000);
+    return false;
+  }
+  if (nominal > grp.totalSisa) {
+    _kwToast('warning', `Nominal melebihi total piutang ${grp.name} (${_kwRp(grp.totalSisa)}).`, 3500);
+    return false;
+  }
+
+  const metodeVal = document.getElementById('kw-cicil-metode')?.value || '';
+  const refVal = String(document.getElementById('kw-cicil-ref')?.value || '').trim();
+  const payCheck = (typeof _kwValidatePaymentSelection === 'function')
+    ? _kwValidatePaymentSelection(metodeVal, refVal)
+    : { ok: true, meta: { nama_db: metodeVal || 'CASH' }, refValue: refVal };
+  if (!payCheck.ok) {
+    _kwToast('warning', payCheck.message || 'Pilih metode pembayaran.', 3000);
+    return false;
+  }
+
+  const plan = _kwAllocateCicilanFifo(grp.items, nominal);
+  if (!plan.allocations.length) {
+    _kwToast('warning', 'Tidak ada nota piutang yang dapat dialokasikan.', 3000);
+    return false;
+  }
+
+  const kat = _kwGetKategoriSistem();
+  const payload = {
+    type: kat.bayar_piutang_multi,
+    waktu_klien: _kwWaktuKlien(),
+    pelanggan: grp.name,
+    subjek: grp.name,
+    kategori: kat.bayar_piutang,
+    metode: payCheck.meta.nama_db,
+    referensi: payCheck.refValue || null,
+    nominal,
+    total: nominal,
+    masuk: nominal,
+    keterangan: `Cicilan piutang ${grp.name} (${plan.allocations.length} nota FIFO)${payCheck.refValue ? ' • Ref: ' + payCheck.refValue : ''}`,
+    items: plan.allocations.map((a) => ({
+      id_piutang: a.id_piutang,
+      id_penjualan: a.id_penjualan,
+      nominal: a.bayar,
+      bayar: a.bayar
+    }))
+  };
+
+  _keuanganState.isSubmitting = true;
+  if (typeof showLoading === 'function') showLoading('Menyimpan cicilan piutang pelanggan...');
+  try {
+    await _kwSubmitTransactionRpc(payload);
+    _kwCloseModal('modal-keuangan-single');
+    _kwToast('success', `Cicilan ${_kwRp(nominal)} untuk ${grp.name} berhasil dicatat.`, 3500);
+    await fetchPiutangList({ showLoading: false });
+    if (typeof window.fetchBalances === 'function') {
+      window.fetchBalances({ silent: true }).catch(() => {});
+    }
+    return true;
+  } catch (err) {
+    console.error('[keuangan] eksekusiCicilPelanggan error:', err);
+    _kwToast('error', err.message || 'Gagal menyimpan cicilan piutang.', 4000);
+    return false;
+  } finally {
+    _keuanganState.isSubmitting = false;
+    if (typeof hideLoading === 'function') hideLoading();
+  }
+}
+window.eksekusiCicilPelanggan = eksekusiCicilPelanggan;
 async function bayarPiutang(piutangOrId) {
   let rec = (piutangOrId && typeof piutangOrId === 'object') ? _kwNormalizePiutangRow(piutangOrId) : null;
   if (!rec) {
