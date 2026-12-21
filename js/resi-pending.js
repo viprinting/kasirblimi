@@ -133,7 +133,7 @@ function _ensureResiModalsMounted() {
     wrap.className = 'fixed inset-0 z-[1050] hidden flex items-center justify-center p-3 sm:p-4';
     wrap.innerHTML = [
       '<div class="absolute inset-0 bg-slate-900/70 backdrop-blur-sm" onclick="closeResiConfirmModal()"></div>',
-      '<div class="relative bg-white rounded-2xl w-full max-w-5xl shadow-2xl flex flex-col h-[92vh] max-h-[92vh] overflow-hidden animate-in zoom-in-95 duration-200">',
+      '<div class="relative bg-white rounded-2xl w-full max-w-5xl shadow-2xl flex flex-col max-h-[85vh] overflow-hidden animate-in zoom-in-95 duration-200">',
       '  <div class="p-4 border-b bg-slate-50 flex items-start justify-between gap-3 shrink-0">',
       '    <div class="min-w-0">',
       '      <h3 class="text-base font-black text-slate-800 flex items-center gap-2">',
@@ -147,7 +147,7 @@ function _ensureResiModalsMounted() {
       '    </button>',
       '  </div>',
       '  <div id="resi-confirm-meta" class="px-4 py-3 bg-blue-50/60 border-b border-blue-100 text-xs shrink-0"></div>',
-      '  <div id="resi-confirm-items" class="p-4 overflow-y-auto custom-scrollbar flex-1 min-h-[340px] space-y-3"></div>',
+      '  <div id="resi-confirm-items" class="p-4 overflow-y-auto custom-scrollbar flex-1 min-h-[160px] space-y-3"></div>',
       '  <div class="p-4 border-t bg-slate-50 shrink-0 space-y-3">',
       '    <div class="flex flex-wrap items-center justify-between gap-2">',
       '      <span id="resi-confirm-warning" class="text-[11px] font-bold text-amber-700"></span>',
