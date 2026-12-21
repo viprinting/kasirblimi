@@ -1704,8 +1704,11 @@ async function eksekusiCicilPelanggan() {
     items: plan.allocations.map((a) => ({
       id_piutang: a.id_piutang,
       id_penjualan: a.id_penjualan,
-      nominal: a.bayar,
-      bayar: a.bayar
+      idPiutang: a.id_penjualan || a.id_piutang,
+      pelanggan: grp.name,
+      namaPelanggan: grp.name,
+      nominal: Number(a.bayar),
+      bayar: Number(a.bayar)
     }))
   };
 
@@ -2040,7 +2043,9 @@ async function eksekusiMultiPiutang() {
       id: it.id,
       id_piutang: it.id,
       id_penjualan: it.id_penjualan,
+      idPiutang: it.id_penjualan || it.id,
       pelanggan: it.pelanggan,
+      namaPelanggan: it.pelanggan,
       nominal: Number(it.bayar),
       sisa_sebelum: it.sisa,
       sisa_sesudah: Math.max(0, it.sisa - Number(it.bayar))
