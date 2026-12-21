@@ -22,6 +22,7 @@ const _riwayatState = {
   tipe: 'semua',             // 'semua' | 'masuk' | 'keluar'
   onlyRevisi: false,
   onlyPiutang: false,
+  shippingFilter: 'semua',   // 'semua' | 'instant_sameday' | 'reguler_hemat_kargo' | 'offline'
   tokoKode: 'semua',
   sortBy: 'waktu_desc',      // 'waktu_desc' | 'waktu_asc' | 'nominal_desc'
   page: 1,
@@ -372,6 +373,7 @@ function _countActiveAdvancedFilters() {
   if (_riwayatState.tipe !== 'semua') count += 1;
   if (_riwayatState.onlyRevisi) count += 1;
   if (_riwayatState.onlyPiutang) count += 1;
+  if (_riwayatState.shippingFilter && _riwayatState.shippingFilter !== 'semua') count += 1;
   if (_isRiwayatAdmin() && _riwayatState.tokoKode !== 'semua') count += 1;
   if (_riwayatState.sortBy !== 'waktu_desc') count += 1;
   return count;
@@ -1054,6 +1056,11 @@ function _applyFiltersAndRender(options = {}) {
       const sisa = Number(detail?.sisa ?? 0);
       if (sisa <= 0) return false;
     }
+    // 8b. Filter jenis pengiriman (2 kategori + transaksi langsung/offline)
+    if (_riwayatState.shippingFilter && _riwayatState.shippingFilter !== 'semua') {
+      const shipKind = _rwDetectRowShippingKind(row);
+      if (shipKind !== _riwayatState.shippingFilter) return false;
+    }
 
     // 9. Pencarian bebas (ID, pelanggan, keterangan, metode, item detail_json)
     if (qLower) {
@@ -1332,6 +1339,15 @@ function _renderActiveFilterChips() {
   }
   if (_riwayatState.onlyPiutang) {
     chips.push(`<button type="button" onclick="setFilter('onlyPiutang', false)" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200 text-[10px] font-bold"><span>Ada Piutang/Sisa</span><i data-lucide="x" class="w-3 h-3"></i></button>`);
+  }
+  if (_riwayatState.shippingFilter && _riwayatState.shippingFilter !== 'semua') {
+    const shipLabelMap = {
+      instant_sameday: 'INSTANT / SAMEDAY',
+      reguler_hemat_kargo: 'REGULER / HEMAT / KARGO',
+      offline: 'Langsung / Offline'
+    };
+    const shipLbl = shipLabelMap[_riwayatState.shippingFilter] || _riwayatState.shippingFilter;
+    chips.push(`<button type="button" onclick="setFilter('shippingFilter', 'semua')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-cyan-50 text-cyan-700 border border-cyan-200 text-[10px] font-bold"><span>Pengiriman: ${escapeHtml(shipLbl)}</span><i data-lucide="x" class="w-3 h-3"></i></button>`);
   }
   if (_isRiwayatAdmin() && _riwayatState.tokoKode !== 'semua') {
     chips.push(`<button type="button" onclick="setFilter('tokoKode', 'semua')" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-purple-50 text-purple-700 border border-purple-200 text-[10px] font-bold"><span>Cabang: ${escapeHtml(_riwayatState.tokoKode.toUpperCase())}</span><i data-lucide="x" class="w-3 h-3"></i></button>`);
@@ -1628,6 +1644,15 @@ function openAdvancedFilter() {
     '<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">',
     `  <label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer"><input type="checkbox" id="rw-adv-revisi" class="w-4 h-4 accent-rose-600" ${_riwayatState.onlyRevisi ? 'checked' : ''}><span class="text-xs font-bold text-slate-700">Hanya Revisi Aktif</span></label>`,
     `  <label class="flex items-center gap-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50 cursor-pointer"><input type="checkbox" id="rw-adv-piutang" class="w-4 h-4 accent-amber-500" ${_riwayatState.onlyPiutang ? 'checked' : ''}><span class="text-xs font-bold text-slate-700">Ada Sisa / Piutang</span></label>`,
+    '    <div class="space-y-1.5">',
+    '      <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Jenis Pengiriman / Transaksi</label>',
+    '      <select id="rw-adv-shipping" class="w-full px-3 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold outline-none focus:ring-2 focus:ring-blue-500">',
+    `        <option value="semua" ${_riwayatState.shippingFilter === 'semua' ? 'selected' : ''}>Semua Pengiriman &amp; Transaksi</option>`,
+    `        <option value="instant_sameday" ${_riwayatState.shippingFilter === 'instant_sameday' ? 'selected' : ''}>INSTANT / SAMEDAY</option>`,
+    `        <option value="reguler_hemat_kargo" ${_riwayatState.shippingFilter === 'reguler_hemat_kargo' ? 'selected' : ''}>REGULER / HEMAT / KARGO</option>`,
+    `        <option value="offline" ${_riwayatState.shippingFilter === 'offline' ? 'selected' : ''}>Transaksi Langsung / Offline</option>`,
+    '      </select>',
+    '    </div>',
     '</div>',
     '<div class="space-y-2">',
     '  <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400">Urutkan</label>',
@@ -1659,6 +1684,7 @@ function applyAdvancedFilter() {
   const tipe = document.querySelector('input[name="rw-adv-tipe"]:checked')?.value || 'semua';
   const onlyRevisi = Boolean(document.getElementById('rw-adv-revisi')?.checked);
   const onlyPiutang = Boolean(document.getElementById('rw-adv-piutang')?.checked);
+  const shippingFilter = document.getElementById('rw-adv-shipping')?.value || 'semua';
   const tokoKode = document.getElementById('rw-adv-toko')?.value || 'semua';
   const sortBy = document.getElementById('rw-adv-sort')?.value || 'waktu_desc';
 

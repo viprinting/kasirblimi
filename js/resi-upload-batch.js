@@ -1090,3 +1090,40 @@
   window.retryFailedResiBatch = retryFailedResiBatch;
   window.saveAllResiBatchPreviews = saveAllResiBatchPreviews;
 })();
+// --- Helper Jenis Pengiriman (2 kategori: INSTANT / SAMEDAY & REGULER / HEMAT / KARGO) ---
+function _ubDetectShippingType(obj) {
+  const blob = [
+    obj?.jenis_pengiriman,
+    obj?.layanan_pengiriman,
+    obj?.pengiriman,
+    obj?.shipping_type,
+    obj?.ekspedisi,
+    obj?.kurir,
+    obj?.raw_text,
+    obj?.ocr_text,
+    obj?.keterangan
+  ].filter(Boolean).join(' ').toUpperCase();
+
+  if (/\b(INSTANT|SAMEDAY|SAME\s*DAY|GOSEND|GRABEXPRESS|GRAB\s*INSTANT|SHOPEE\s*INSTANT|SPX\s*INSTANT|INSTAN)\b/.test(blob)) {
+    return 'INSTANT / SAMEDAY';
+  }
+  if (/\b(REGULER|REGULAR|HEMAT|ECONOMY|EKONOMI|KARGO|CARGO|JTR|SICEPAT\s*GOKIL|SPX\s*HEMAT|SPX\s*STANDARD|JNT\s*CARGO|ANTERAJA)\b/.test(blob)) {
+    return 'REGULER / HEMAT / KARGO';
+  }
+  return '';
+}
+
+function _ubPrependShippingToKeterangan(keterangan, shippingType) {
+  const ship = String(shippingType || '').trim().toUpperCase();
+  let ket = String(keterangan || '').trim();
+  if (!ship) return ket;
+
+  ket = ket.replace(/\[(INSTANT\s*\/\s*SAMEDAY|REGULER\s*\/\s*HEMAT\s*\/\s*KARGO)\]\s*/gi, '');
+  if (/\bResi\s*:/i.test(ket)) {
+    return ket.replace(/\b(Resi\s*:)/i, `[${ship}] $1`);
+  }
+  return ket ? `[${ship}] ${ket} | Resi:` : `[${ship}] Resi:`;
+}
+
+window._ubDetectShippingType = _ubDetectShippingType;
+window._ubPrependShippingToKeterangan = _ubPrependShippingToKeterangan;
