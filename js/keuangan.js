@@ -1521,74 +1521,134 @@ function _kwUpdateCicilPreview() {
 }
 window._kwUpdateCicilPreview = _kwUpdateCicilPreview;
 
-function showCicilPelangganModal(prefillCustomer = '') {
-  const groups = _kwGetCustomerPiutangGroups();
-  if (!groups.length) {
-    _kwToast('info', 'Tidak ada piutang pelanggan yang belum lunas.', 3000);
-    return;
+function _kwFallbackMethodOptionsHtml() {
+  const candidates = [
+    '_kwBuildMethodOptionsHtml',
+    '_kwGetMethodOptionsHtml',
+    '_buildPaymentMethodOptionsHtml',
+    '_kwRenderPaymentOptions'
+  ];
+  for (const name of candidates) {
+    if (typeof window[name] === 'function') {
+      try {
+        const html = window[name]();
+        if (typeof html === 'string' && html.trim()) return html;
+      } catch (_) {}
+    }
   }
+  const list = Array.isArray(_keuanganState?.paymentMethods) ? _keuanganState.paymentMethods
+    : (Array.isArray(window.paymentMethods) ? window.paymentMethods : []);
+  if (list.length) {
+    return list.map((m) => {
+      const val = String(m?.nama_db || m?.kode || m?.nama || m || '').trim();
+      const lbl = String(m?.label_tampil || m?.nama || val).trim();
+      return `<option value="${_kwAttr(val)}">${_kwEsc(lbl)}</option>`;
+    }).join('');
+  }
+  return '<option value="CASH">CASH</option><option value="TRANSFER">TRANSFER</option>';
+}
 
-  let initialKey = '';
-  if (prefillCustomer) {
-    initialKey = String(prefillCustomer).trim().toUpperCase();
-  } else if (_keuanganState.selectedPiutangIds.size > 0) {
-    const firstSel = _keuanganState.piutangRows.find((r) => _keuanganState.selectedPiutangIds.has(r.id));
-    if (firstSel) initialKey = String(firstSel.pelanggan || firstSel.subjek || '').trim().toUpperCase();
-  } else if (_keuanganState.piutangSearch) {
-    const q = String(_keuanganState.piutangSearch).trim().toUpperCase();
-    const match = groups.find((g) => g.name.toUpperCase().includes(q));
-    if (match) initialKey = match.key;
+function _kwEnsureSingleModalVisible(titleText, bodyHtml, footHtml) {
+  let modal = document.getElementById('modal-keuangan-single');
+  if (!modal) {
+    modal = document.createElement('div');
+    modal.id = 'modal-keuangan-single';
+    modal.className = 'fixed inset-0 z-50 bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4';
+    modal.innerHTML = [
+      '<div class="w-full max-w-lg bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">',
+      '  <div class="flex items-center justify-between px-5 py-3.5 border-b border-slate-100">',
+      '    <h3 id="modal-keuangan-single-title" class="text-sm font-black text-slate-800"></h3>',
+      '    <button type="button" onclick="_kwCloseModal(\'modal-keuangan-single\')" class="text-slate-400 hover:text-slate-700 font-bold">✕</button>',
+      '  </div>',
+      '  <div id="modal-keuangan-single-body" class="p-5 max-h-[70vh] overflow-y-auto"></div>',
+      '  <div id="modal-keuangan-single-footer" class="px-5 py-3.5 border-t border-slate-100 bg-slate-50 flex gap-2"></div>',
+      '</div>'
+    ].join('\n');
+    document.body.appendChild(modal);
   }
-  if (!groups.some((g) => g.key === initialKey)) initialKey = groups[0].key;
 
   const titleEl = document.getElementById('modal-keuangan-single-title');
   const bodyEl = document.getElementById('modal-keuangan-single-body');
   const footEl = document.getElementById('modal-keuangan-single-footer');
-  if (!bodyEl || !footEl) return;
+  if (titleEl) titleEl.textContent = titleText;
+  if (bodyEl) bodyEl.innerHTML = bodyHtml;
+  if (footEl) footEl.innerHTML = footHtml;
 
-  if (titleEl) titleEl.textContent = 'Cicil Total Piutang Pelanggan';
-  const optionsHtml = groups.map((g) =>
-    `<option value="${_kwAttr(g.key)}" ${g.key === initialKey ? 'selected' : ''}>${_kwEsc(g.name)} (${_kwRp(g.totalSisa)} • ${g.items.length} nota)</option>`
-  ).join('');
+  if (typeof _kwOpenModal === 'function') {
+    _kwOpenModal('modal-keuangan-single');
+  }
+  modal.classList.remove('hidden');
+  modal.style.display = 'flex';
+}
 
-  bodyEl.innerHTML = [
-    '<div class="space-y-3">',
-    '  <div>',
-    '    <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">Pilih Pelanggan</label>',
-    `    <select id="kw-cicil-cust" onchange="_kwUpdateCicilPreview()" class="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none">${optionsHtml}</select>`,
-    '  </div>',
-    '  <div id="kw-cicil-info" class="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs text-slate-700"></div>',
-    '  <div>',
-    '    <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">Nominal Cicilan (Rp)</label>',
-    '    <input id="kw-cicil-nominal" type="text" inputmode="numeric" oninput="this.value=_kwMaskInput(this.value);_kwUpdateCicilPreview()" placeholder="0" class="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-black font-mono outline-none focus:ring-2 focus:ring-indigo-500">',
-    '  </div>',
-    '  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">',
-    '    <div>',
-    '      <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">Metode Pembayaran</label>',
-    `      <select id="kw-cicil-metode" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none">${_kwBuildMethodOptionsHtml()}</select>`,
-    '    </div>',
-    '    <div>',
-    '      <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">Referensi / Catatan</label>',
-    '      <input id="kw-cicil-ref" type="text" placeholder="Opsional..." class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none">',
-    '    </div>',
-    '  </div>',
-    '  <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3">',
-    '    <p class="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">Rencana Alokasi FIFO</p>',
-    '    <div id="kw-cicil-preview"></div>',
-    '  </div>',
-    '</div>'
-  ].join('\n');
+function showCicilPelangganModal(prefillCustomer = '') {
+  try {
+    const groups = _kwGetCustomerPiutangGroups();
+    if (!groups.length) {
+      _kwToast('info', 'Tidak ada piutang pelanggan yang belum lunas.', 3000);
+      return;
+    }
 
-  footEl.innerHTML = [
-    '<button type="button" onclick="_kwCloseModal(\'modal-keuangan-single\')" class="px-4 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-600 text-xs font-bold">Batal</button>',
-    '<button type="button" onclick="eksekusiCicilPelanggan()" class="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-lg shadow-indigo-500/20 active:scale-95 transition-all">Simpan Cicilan Pelanggan</button>'
-  ].join('\n');
+    let initialKey = '';
+    if (prefillCustomer) {
+      initialKey = String(prefillCustomer).trim().toUpperCase();
+    } else if (_keuanganState.selectedPiutangIds?.size > 0) {
+      const firstSel = _keuanganState.piutangRows.find((r) => _keuanganState.selectedPiutangIds.has(r.id));
+      if (firstSel) initialKey = String(firstSel.pelanggan || firstSel.subjek || '').trim().toUpperCase();
+    } else if (_keuanganState.piutangSearch) {
+      const q = String(_keuanganState.piutangSearch).trim().toUpperCase();
+      const match = groups.find((g) => g.name.toUpperCase().includes(q));
+      if (match) initialKey = match.key;
+    }
+    if (!groups.some((g) => g.key === initialKey)) initialKey = groups[0].key;
 
-  _kwOpenModal('modal-keuangan-single');
-  _kwUpdateCicilPreview();
+    const optionsHtml = groups.map((g) =>
+      `<option value="${_kwAttr(g.key)}" ${g.key === initialKey ? 'selected' : ''}>${_kwEsc(g.name)} (${_kwRp(g.totalSisa)} • ${g.items.length} nota)</option>`
+    ).join('');
+
+    const methodOpts = _kwFallbackMethodOptionsHtml();
+
+    const bodyHtml = [
+      '<div class="space-y-3">',
+      '  <div>',
+      '    <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">Pilih Pelanggan</label>',
+      `    <select id="kw-cicil-cust" onchange="_kwUpdateCicilPreview()" class="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none">${optionsHtml}</select>`,
+      '  </div>',
+      '  <div id="kw-cicil-info" class="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-xs text-slate-700"></div>',
+      '  <div>',
+      '    <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">Nominal Cicilan (Rp)</label>',
+      '    <input id="kw-cicil-nominal" type="text" inputmode="numeric" oninput="this.value=_kwMaskInput(this.value);_kwUpdateCicilPreview()" placeholder="0" class="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-black font-mono outline-none focus:ring-2 focus:ring-indigo-500">',
+      '  </div>',
+      '  <div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">',
+      '    <div>',
+      '      <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">Metode Pembayaran</label>',
+      `      <select id="kw-cicil-metode" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none">${methodOpts}</select>`,
+      '    </div>',
+      '    <div>',
+      '      <label class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-400 mb-1">Referensi / Catatan</label>',
+      '      <input id="kw-cicil-ref" type="text" placeholder="Opsional..." class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none">',
+      '    </div>',
+      '  </div>',
+      '  <div class="rounded-xl border border-slate-200 bg-slate-50/70 p-3">',
+      '    <p class="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1.5">Rencana Alokasi FIFO</p>',
+      '    <div id="kw-cicil-preview"></div>',
+      '  </div>',
+      '</div>'
+    ].join('\n');
+
+    const footHtml = [
+      '<button type="button" onclick="_kwCloseModal(\'modal-keuangan-single\')" class="px-4 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-600 text-xs font-bold">Batal</button>',
+      '<button type="button" onclick="eksekusiCicilPelanggan()" class="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-lg shadow-indigo-500/20 active:scale-95 transition-all">Simpan Cicilan Pelanggan</button>'
+    ].join('\n');
+
+    _kwEnsureSingleModalVisible('Cicil Total Piutang Pelanggan', bodyHtml, footHtml);
+    _kwUpdateCicilPreview();
+  } catch (err) {
+    console.error('[keuangan] showCicilPelangganModal error:', err);
+    if (typeof _kwToast === 'function') _kwToast('error', err.message || 'Gagal membuka modal cicil pelanggan.', 4000);
+  }
 }
 window.showCicilPelangganModal = showCicilPelangganModal;
-
 async function eksekusiCicilPelanggan() {
   if (_keuanganState.isSubmitting) return false;
   const groups = _kwGetCustomerPiutangGroups();
