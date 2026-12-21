@@ -1716,7 +1716,7 @@ function applyAdvancedFilter() {
   const sortBy = document.getElementById('rw-adv-sort')?.value || 'waktu_desc';
 
   closeAdvancedFilter();
-  setFilter({ categories, methods, tipe, onlyRevisi, onlyPiutang, tokoKode, sortBy });
+  setFilter({ categories, methods, tipe, onlyRevisi, onlyPiutang, shippingFilter, tokoKode, sortBy });
 }
 
 function resetAdvancedFilter() {
@@ -1728,6 +1728,7 @@ function resetAdvancedFilter() {
     tipe: 'semua',
     onlyRevisi: false,
     onlyPiutang: false,
+    shippingFilter: 'semua',
     tokoKode: 'semua',
     sortBy: 'waktu_desc',
     tooltipCategory: ''
