@@ -882,14 +882,21 @@ function _updateRekapanKpiLive() {
   const elHeaderTotal = document.getElementById('rk-summary-total');
 
   const isGrouped = _rekapanState.viewMode !== 'detail';
-  const groupCount = (_rekapanState.lastGroups || []).length;
+  const groups = _rekapanState.lastGroups || [];
+  const groupCount = groups.length;
+  const notaSet = new Set();
+  rows.forEach((r, idx) => {
+    const trxKey = r && (r.trx_id || r.id || r.invoice || r.rowKey);
+    notaSet.add(trxKey ? String(trxKey) : `__row_${idx}`);
+  });
+  const totalNota = notaSet.size;
 
   if (elRowsLabel) elRowsLabel.textContent = isGrouped ? 'Nota / Pelanggan' : 'Total Baris Item';
-  if (elRows) elRows.textContent = (isGrouped ? groupCount : rows.length).toLocaleString('id-ID');
+  if (elRows) elRows.textContent = (isGrouped ? totalNota : rows.length).toLocaleString('id-ID');
   if (elQty) elQty.textContent = totalQty.toLocaleString('id-ID');
   if (elOmset) elOmset.textContent = _rxRp(totalOmset);
   if (elEdited) elEdited.textContent = `${_rekapanState.selectedKeys.size} / ${_rekapanState.editedPrices.size}`;
-  if (elHeaderCount) elHeaderCount.textContent = `${groupCount.toLocaleString('id-ID')} Nota / Pelanggan (${rows.length.toLocaleString('id-ID')} item)`;
+  if (elHeaderCount) elHeaderCount.textContent = `${totalNota.toLocaleString('id-ID')} Nota / ${groupCount.toLocaleString('id-ID')} Pelanggan (${rows.length.toLocaleString('id-ID')} item)`;
   if (elHeaderTotal) elHeaderTotal.textContent = _rxRp(totalOmset);
 }
 
@@ -2272,7 +2279,12 @@ async function salinRekapanKeClipboard(formatMode = null) {
       });
       lines.push('');
     }
-    lines.push(`Nota / Pelanggan: *${groups.length}*`);
+    const waNotaSet = new Set();
+    rows.forEach((r, idx) => {
+      const k = r && (r.trx_id || r.id || r.invoice || r.rowKey);
+      waNotaSet.add(k ? String(k) : `__row_99526`);
+    });
+    lines.push(`Nota / Pelanggan: *${waNotaSet.size.toLocaleString('id-ID')} Nota / ${groups.length.toLocaleString('id-ID')} Pelanggan*`);
     lines.push(`Total Qty: *${totalQty}*`);
     lines.push(`*TOTAL OMSET: ${_rxRp(totalOmset)}*`);
     const text = lines.join('\n');
