@@ -1075,17 +1075,48 @@ function _applyFiltersAndRender(options = {}) {
     return true;
   });
 
-  // Pengurutan
+  // Pengurutan (aman untuk format waktu, nominal penjualan/piutang, dan tie-breaker deterministik)
+  const _parseTimeMs = (val) => {
+    if (!val) return 0;
+    if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+    const s = String(val).trim();
+    if (!s) return 0;
+    const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(s) && !/[zZ]|[+-]\d{2}:?\d{2}$/.test(s)
+      ? s.replace(' ', 'T')
+      : s;
+    const t = Date.parse(normalized);
+    if (Number.isFinite(t)) return t;
+    const t2 = new Date(s).getTime();
+    return Number.isFinite(t2) ? t2 : 0;
+  };
+  const _nominalVal = (r) => {
+    const masuk = Math.max(0, Number(r?.masuk || 0));
+    const keluar = Math.max(0, Number(r?.keluar || 0));
+    const base = Math.max(masuk, keluar);
+    if (typeof _rw2CalcSalesTurnover === 'function') {
+      const calc = _rw2CalcSalesTurnover(r);
+      if (calc && calc.isSales && Number(calc.omset || 0) > base) {
+        return Number(calc.omset);
+      }
+    }
+    return base;
+  };
+  const sortMode = String(_riwayatState.sortBy || 'waktu_desc');
   rows = rows.slice().sort((a, b) => {
-    if (_riwayatState.sortBy === 'waktu_asc') {
-      return new Date(a.waktu || 0).getTime() - new Date(b.waktu || 0).getTime();
+    const ta = _parseTimeMs(a?.waktu);
+    const tb = _parseTimeMs(b?.waktu);
+    if (sortMode === 'waktu_asc') {
+      if (ta !== tb) return ta - tb;
+      return String(a?.id || '').localeCompare(String(b?.id || ''));
     }
-    if (_riwayatState.sortBy === 'nominal_desc') {
-      const na = Math.max(Number(a.masuk || 0), Number(a.keluar || 0));
-      const nb = Math.max(Number(b.masuk || 0), Number(b.keluar || 0));
-      return nb - na;
+    if (sortMode === 'nominal_desc') {
+      const nb = _nominalVal(b);
+      const na = _nominalVal(a);
+      if (nb !== na) return nb - na;
+      return tb - ta;
     }
-    return new Date(b.waktu || 0).getTime() - new Date(a.waktu || 0).getTime();
+    if (tb !== ta) return tb - ta;
+    return String(b?.id || '').localeCompare(String(a?.id || ''));
   });
 
   _riwayatState.filteredRows = rows;
