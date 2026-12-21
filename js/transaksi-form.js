@@ -1118,7 +1118,12 @@ async function savePenjualan() {
       return null;
     };
     const savedId = _extractSavedTrxId(response) || activeEditId || null;
-    const isLinkedResi = Boolean(!editMode && window._activePendingResi);
+    const isLinkedResi = Boolean(
+      !editMode &&
+      window._activePendingResi &&
+      !window._activePendingResi.is_manual &&
+      window._activePendingResi.id
+    );
 
     lastSavedTrxId = savedId;
     lastSavedCustomer = (formattedPelanggan && formattedPelanggan !== '-') ? rawPelanggan.toUpperCase() : '';

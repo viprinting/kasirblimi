@@ -225,19 +225,38 @@ function mountResiScanBar() {
   if (!slot) return;
 
   const active = window._activePendingResi;
+  const isManualActive = Boolean(active && active.is_manual);
+  const manualDisplayCode = active
+    ? (active.no_pesanan && active.no_resi && active.no_pesanan !== active.no_resi
+      ? active.no_pesanan + ' (' + active.no_resi + ')'
+      : (active.no_resi || active.no_pesanan || '-'))
+    : '-';
   const linkedBanner = active
-    ? [
-        '<div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2">',
-        '  <div class="min-w-0">',
-        '    <p class="text-xs font-black text-emerald-800 flex items-center gap-1.5">',
-        '      <i data-lucide="link-2" class="w-4 h-4 shrink-0"></i>',
-        '      <span class="truncate">Resi Terhubung: ' + _resiEsc(active.no_pesanan) + (active.no_resi ? ' (' + _resiEsc(active.no_resi) + ')' : '') + '</span>',
-        '    </p>',
-        '    <p class="text-[11px] text-emerald-700 mt-0.5">' + _resiEsc(active.shop_label || active.platform || '-') + ' • Akan dikunci otomatis saat tombol Proses &amp; Simpan ditekan.</p>',
-        '  </div>',
-        '  <button type="button" onclick="clearLinkedPendingResi()" class="px-3 py-1.5 rounded-lg bg-white border border-emerald-300 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 shrink-0">Lepas Resi</button>',
-        '</div>'
-      ].join('\n')
+    ? (isManualActive
+      ? [
+          '<div class="p-3 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-2">',
+          '  <div class="min-w-0">',
+          '    <p class="text-xs font-black text-amber-900 flex items-center gap-1.5">',
+          '      <i data-lucide="file-pen-line" class="w-4 h-4 shrink-0"></i>',
+          '      <span class="truncate">Resi Manual: ' + _resiEsc(manualDisplayCode) + '</span>',
+          '    </p>',
+          '    <p class="text-[11px] text-amber-800 mt-0.5">' + _resiEsc(active.shop_label || active.platform || 'ECOM') + ' \u2022 Belum di daftar pending; akan dicatat ke keterangan &amp; referensi transaksi.</p>',
+          '  </div>',
+          '  <button type="button" onclick="clearLinkedPendingResi()" class="px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-[11px] font-bold text-amber-900 hover:bg-amber-100 shrink-0">Lepas Resi</button>',
+          '</div>'
+        ].join('\n')
+      : [
+          '<div class="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2">',
+          '  <div class="min-w-0">',
+          '    <p class="text-xs font-black text-emerald-800 flex items-center gap-1.5">',
+          '      <i data-lucide="link-2" class="w-4 h-4 shrink-0"></i>',
+          '      <span class="truncate">Resi Terhubung: ' + _resiEsc(active.no_pesanan) + (active.no_resi ? ' (' + _resiEsc(active.no_resi) + ')' : '') + '</span>',
+          '    </p>',
+          '    <p class="text-[11px] text-emerald-700 mt-0.5">' + _resiEsc(active.shop_label || active.platform || '-') + ' \u2022 Akan dikunci otomatis saat tombol Proses &amp; Simpan ditekan.</p>',
+          '  </div>',
+          '  <button type="button" onclick="clearLinkedPendingResi()" class="px-3 py-1.5 rounded-lg bg-white border border-emerald-300 text-[11px] font-bold text-emerald-800 hover:bg-emerald-100 shrink-0">Lepas Resi</button>',
+          '</div>'
+        ].join('\n'))
     : '';
 
   const badgeCls = _resiState.pendingCount > 0 ? '' : 'hidden';
@@ -294,13 +313,103 @@ function bukaScannerResi() {
   }, 'resi-scan-input');
 }
 
+function _stripManualResiNoteTag(text, tag) {
+  if (!text || !tag) return String(text || '');
+  const escaped = String(tag).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return String(text)
+    .replace(new RegExp('\\s*\\|\\s*' + escaped, 'g'), '')
+    .replace(new RegExp(escaped + '\\s*\\|\\s*', 'g'), '')
+    .replace(new RegExp(escaped, 'g'), '')
+    .trim();
+}
+
 function clearLinkedPendingResi(options = {}) {
-  const had = Boolean(window._activePendingResi);
+  const prev = window._activePendingResi;
+  const had = Boolean(prev);
   window._activePendingResi = null;
+  if (had && !options.silent && prev.is_manual) {
+    const noteEl = document.getElementById('pj-catatan');
+    if (noteEl && prev.note_tag) {
+      noteEl.value = _stripManualResiNoteTag(noteEl.value, prev.note_tag);
+    }
+    const refEl = document.getElementById('pj-metode-ref-input');
+    const prevRef = String(prev.no_pesanan || prev.no_resi || '').trim();
+    if (refEl && prevRef && String(refEl.value || '').trim().toUpperCase() === prevRef.toUpperCase()) {
+      refEl.value = '';
+    }
+  }
   if (had && !options.silent) {
     _resiToast('info', 'Kaitan resi dilepas dari form penjualan.');
   }
   mountResiScanBar();
+}
+
+function applyManualResiToForm(input = {}) {
+  const platform = String(input.platform || 'SHOPEE').trim().toUpperCase() || 'ECOM';
+  const noResi = _normalizeResiCode(input.no_resi || input.code || '');
+  const noPesanan = _normalizeResiCode(input.no_pesanan || '');
+  if (!noResi && !noPesanan) {
+    _resiToast('warning', 'Nomor resi / nomor pesanan tidak valid.');
+    return false;
+  }
+
+  if (!document.getElementById('kasir-items-container') && typeof window.changeTab === 'function') {
+    window.changeTab('penjualan');
+  }
+
+  const prev = window._activePendingResi;
+  const noteTag = (noPesanan && noResi && noPesanan !== noResi)
+    ? '[' + platform + ' MANUAL] Pesanan ' + noPesanan + ' | Resi ' + noResi
+    : (noResi
+      ? '[' + platform + ' MANUAL] Resi ' + noResi
+      : '[' + platform + ' MANUAL] Pesanan ' + noPesanan);
+
+  const noteEl = document.getElementById('pj-catatan');
+  if (noteEl) {
+    let curNote = String(noteEl.value || '').trim();
+    if (prev && prev.is_manual && prev.note_tag) {
+      curNote = _stripManualResiNoteTag(curNote, prev.note_tag);
+    }
+    const checkCode = noResi || noPesanan;
+    if (!curNote) {
+      noteEl.value = noteTag;
+    } else if (!curNote.toUpperCase().includes(checkCode)) {
+      noteEl.value = curNote + ' | ' + noteTag;
+    } else {
+      noteEl.value = curNote;
+    }
+  }
+
+  const refEl = document.getElementById('pj-metode-ref-input');
+  const newRef = noPesanan || noResi;
+  if (refEl) {
+    const curRef = String(refEl.value || '').trim();
+    const prevRef = (prev && prev.is_manual) ? String(prev.no_pesanan || prev.no_resi || '').trim() : '';
+    if (!curRef || (prevRef && curRef.toUpperCase() === prevRef.toUpperCase())) {
+      refEl.value = newRef;
+    }
+  }
+
+  window._activePendingResi = {
+    id: null,
+    is_manual: true,
+    no_pesanan: noPesanan || '',
+    no_resi: noResi || '',
+    platform: platform,
+    shop_label: platform + ' (Manual)',
+    account_type: 'MANUAL',
+    toko_kode: (typeof activeShopConfig !== 'undefined' && activeShopConfig && activeShopConfig.kode) || null,
+    note_tag: noteTag
+  };
+
+  _clearResiScanInput();
+  mountResiScanBar();
+
+  const labelCode = (noPesanan && noResi && noPesanan !== noResi)
+    ? noPesanan + ' / ' + noResi
+    : (noResi || noPesanan);
+  _resiToast('success', 'Resi manual ' + labelCode + ' dipasang. Lengkapi pelanggan & item lalu simpan.', 4000);
+  return true;
 }
 
 // ============================================================================
@@ -486,7 +595,17 @@ async function lookupAndPromptResi(rawCode) {
 
   _ensureResiModalsMounted();
   _resiState.scanBusy = true;
-  if (typeof showLoading === 'function') showLoading('Mencari data resi...');
+  let loadingOpen = false;
+  const closeLookupLoading = () => {
+    if (loadingOpen && typeof hideLoading === 'function') {
+      loadingOpen = false;
+      hideLoading();
+    }
+  };
+  if (typeof showLoading === 'function') {
+    loadingOpen = true;
+    showLoading('Mencari data resi...');
+  }
 
   try {
     const { data, error } = await supabaseClient.rpc('lookup_pending_resi', { p_code: cleanCode });
@@ -495,16 +614,112 @@ async function lookupAndPromptResi(rawCode) {
     }
 
     if (!data || !data.found) {
-      if (window.Swal) {
-        await window.Swal.fire({
-          icon: 'warning',
-          title: 'Resi Tidak Ditemukan',
-          html: 'Kode <b>' + _resiEsc(cleanCode) + '</b> belum ada di daftar pending.<br><span class="text-xs text-slate-500">Pastikan foto/PDF resi sudah dikirim ke bot Telegram &amp; berhasil disimpan.</span>',
-          confirmButtonColor: '#2563eb'
-        });
-      } else {
-        _resiToast('warning', 'Resi ' + cleanCode + ' tidak ditemukan di daftar pending.');
+      // Cek duplikat di transaksi sebelum menawarkan input resi manual
+      const dupManual = await _checkResiAlreadyInTransaksi(cleanCode, '');
+      closeLookupLoading();
+      if (dupManual) {
+        _clearResiScanInput();
+        if (window.Swal) {
+          await window.Swal.fire({
+            icon: 'warning',
+            title: 'Resi Sudah Pernah Diinput',
+            html: [
+              '<div class="text-left text-xs space-y-1.5">',
+              '  <p><b>Kode:</b> <span class="font-mono font-bold">' + _resiEsc(cleanCode) + '</span></p>',
+              '  <p><b>ID Transaksi:</b> <span class="font-mono font-bold">' + _resiEsc(dupManual.id) + '</span></p>',
+              '  <p class="text-slate-500">' + _resiEsc(dupManual.keterangan || '') + '</p>',
+              '</div>'
+            ].join(''),
+            confirmButtonColor: '#2563eb'
+          });
+        }
+        _resiToast('warning', 'Resi sudah ada di transaksi ' + dupManual.id + '.');
+        return false;
       }
+
+      if (window.Swal) {
+        const manualChoice = await window.Swal.fire({
+          icon: 'info',
+          title: 'Resi Belum Ada di Daftar Pending',
+          html: [
+            '<div class="text-left space-y-2.5 text-xs">',
+            '  <p class="text-slate-600">Kode <b class="font-mono text-slate-900">' + _resiEsc(cleanCode) + '</b> belum ditemukan di daftar pending. Anda tetap bisa melampirkan resi ini ke form Penjualan secara manual.</p>',
+            '  <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2">',
+            '    <div>',
+            '      <label for="swal-manual-resi-platform" class="block text-[10px] font-bold uppercase text-amber-800 mb-1">Platform</label>',
+            '      <select id="swal-manual-resi-platform" class="w-full px-2.5 py-2 bg-white border border-amber-300 rounded-lg text-xs font-bold text-slate-800 outline-none">',
+            '        <option value="SHOPEE" selected>SHOPEE</option>',
+            '        <option value="TIKTOK">TIKTOK</option>',
+            '        <option value="TOKOPEDIA">TOKOPEDIA</option>',
+            '        <option value="LAZADA">LAZADA</option>',
+            '        <option value="ECOM">LAINNYA / ECOM</option>',
+            '      </select>',
+            '    </div>',
+            '    <div>',
+            '      <label for="swal-manual-resi-code" class="block text-[10px] font-bold uppercase text-amber-800 mb-1">No. Resi</label>',
+            '      <input id="swal-manual-resi-code" type="text" value="' + _resiAttr(cleanCode) + '" autocomplete="off" class="w-full px-2.5 py-2 bg-white border border-amber-300 rounded-lg text-xs font-mono font-bold uppercase text-slate-800 outline-none">',
+            '    </div>',
+            '    <div>',
+            '      <label for="swal-manual-order-code" class="block text-[10px] font-bold uppercase text-amber-800 mb-1">No. Pesanan (opsional)</label>',
+            '      <input id="swal-manual-order-code" type="text" placeholder="Kosongkan jika belum ada" autocomplete="off" class="w-full px-2.5 py-2 bg-white border border-amber-300 rounded-lg text-xs font-mono font-bold uppercase text-slate-800 outline-none">',
+            '    </div>',
+            '  </div>',
+            '  <p class="text-[10px] text-slate-500">Pelanggan &amp; item diisi manual di form Penjualan. Resi tidak memotong/mengunci daftar pending otomatis.</p>',
+            '</div>'
+          ].join('\n'),
+          showCancelButton: true,
+          confirmButtonText: 'Gunakan Resi Manual',
+          cancelButtonText: 'Batal',
+          confirmButtonColor: '#2563eb',
+          cancelButtonColor: '#64748b',
+          focusConfirm: true,
+          preConfirm: () => {
+            const platformEl = document.getElementById('swal-manual-resi-platform');
+            const resiEl = document.getElementById('swal-manual-resi-code');
+            const orderEl = document.getElementById('swal-manual-order-code');
+            const normResi = _normalizeResiCode(resiEl ? resiEl.value : cleanCode);
+            const normOrder = _normalizeResiCode(orderEl ? orderEl.value : '');
+            if (!normResi && !normOrder) {
+              window.Swal.showValidationMessage('No. Resi atau No. Pesanan wajib diisi.');
+              return false;
+            }
+            return {
+              platform: String(platformEl ? platformEl.value : 'SHOPEE').trim().toUpperCase() || 'ECOM',
+              no_resi: normResi,
+              no_pesanan: normOrder
+            };
+          }
+        });
+        if (!manualChoice.isConfirmed || !manualChoice.value) return false;
+        const val = manualChoice.value;
+        const needRecheck = (val.no_resi && val.no_resi !== cleanCode) || Boolean(val.no_pesanan);
+        if (needRecheck) {
+          const dupAfter = await _checkResiAlreadyInTransaksi(val.no_resi || '', val.no_pesanan || '');
+          if (dupAfter) {
+            _clearResiScanInput();
+            await window.Swal.fire({
+              icon: 'warning',
+              title: 'Resi Sudah Pernah Diinput',
+              html: [
+                '<div class="text-left text-xs space-y-1.5">',
+                '  <p><b>Kode:</b> <span class="font-mono font-bold">' + _resiEsc(val.no_resi || val.no_pesanan) + '</span></p>',
+                '  <p><b>ID Transaksi:</b> <span class="font-mono font-bold">' + _resiEsc(dupAfter.id) + '</span></p>',
+                '  <p class="text-slate-500">' + _resiEsc(dupAfter.keterangan || '') + '</p>',
+                '</div>'
+              ].join(''),
+              confirmButtonColor: '#2563eb'
+            });
+            _resiToast('warning', 'Resi sudah ada di transaksi ' + dupAfter.id + '.');
+            return false;
+          }
+        }
+        return applyManualResiToForm(val);
+      }
+
+      if (typeof window.confirm === 'function' && window.confirm('Resi ' + cleanCode + ' belum ada di daftar pending. Tetap gunakan sebagai resi manual?')) {
+        return applyManualResiToForm({ platform: 'SHOPEE', no_resi: cleanCode, no_pesanan: '' });
+      }
+      _resiToast('warning', 'Resi ' + cleanCode + ' tidak ditemukan di daftar pending.');
       return false;
     }
 
@@ -583,7 +798,7 @@ async function lookupAndPromptResi(rawCode) {
     return false;
   } finally {
     _resiState.scanBusy = false;
-    if (typeof hideLoading === 'function') hideLoading();
+    closeLookupLoading();
   }
 }
 
@@ -1322,7 +1537,13 @@ async function confirmOwnResiPackOnly() {
 
 async function confirmLinkedPendingResi(savedTrxId) {
   const active = window._activePendingResi;
-  if (!active || !active.id || !supabaseClient) return true;
+  if (!active || active.is_manual || !active.id || !supabaseClient) {
+    if (active && active.is_manual) {
+      window._activePendingResi = null;
+      mountResiScanBar();
+    }
+    return true;
+  }
 
   try {
     const { data, error } = await supabaseClient.rpc('confirm_resi_link', {
@@ -1484,6 +1705,7 @@ window.applyPendingResiToForm = applyPendingResiToForm;
 window.confirmOwnResiPackOnly = confirmOwnResiPackOnly;
 window.confirmLinkedPendingResi = confirmLinkedPendingResi;
 window.clearLinkedPendingResi = clearLinkedPendingResi;
+window.applyManualResiToForm = applyManualResiToForm;
 window.filterResiConfirmStock = filterResiConfirmStock;
 window.selectResiConfirmStock = selectResiConfirmStock;
 window.selectResiConfirmStockByPos = selectResiConfirmStockByPos;
