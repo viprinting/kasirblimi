@@ -1715,7 +1715,7 @@ async function eksekusiCicilPelanggan() {
   _keuanganState.isSubmitting = true;
   if (typeof showLoading === 'function') showLoading('Menyimpan cicilan piutang pelanggan...');
   try {
-    await _kwSubmitTransactionRpc(payload);
+    await _kwRunRpc(payload);
     _kwCloseModal('modal-keuangan-single');
     _kwToast('success', `Cicilan ${_kwRp(nominal)} untuk ${grp.name} berhasil dicatat.`, 3500);
     await fetchPiutangList({ showLoading: false });
