@@ -634,6 +634,30 @@ async function _admExecuteCascadeKategori() {
 // ============================================================================
 // KELOLA PELANGGAN (CASCADE UPDATE NAMA & WARNA)
 // ============================================================================
+function _admNormalizeHex(raw, fallback = '#FFFFFF') {
+  const s = String(raw || '').trim();
+  return /^#[0-9a-fA-F]{6}$/.test(s) ? s.toUpperCase() : fallback;
+}
+function _admGetPelangganKodeTokoOptions() {
+  const keys = new Set();
+  if (typeof _admGetKnownTokoKeys === 'function') {
+    (_admGetKnownTokoKeys() || []).forEach((k) => {
+      const c = String(k || '').trim().toLowerCase();
+      if (c) keys.add(c);
+    });
+  } else if (typeof getKnownKodeTokoList === 'function') {
+    (getKnownKodeTokoList() || []).forEach((k) => {
+      const c = String(k || '').trim().toLowerCase();
+      if (c) keys.add(c);
+    });
+  }
+  _admState.pelangganRows.forEach((p) => {
+    const c = String(p.kode_toko || '').trim().toLowerCase();
+    if (c) keys.add(c);
+  });
+  return Array.from(keys).sort();
+}
+
 async function fetchKelolaPelanggan(options = {}) {
   const shouldRender = options.render !== false;
   if (shouldRender && typeof showLoading === 'function') showLoading('Memuat daftar pelanggan...');
@@ -659,7 +683,7 @@ function renderKelolaPelanggan(targetId = 'menu-container', errorMsg = '') {
   const q = _admState.pelangganSearch.trim().toLowerCase();
   const filtered = _admState.pelangganRows.filter((p) => {
     if (!q) return true;
-    return `${p.nama || ''} ${p.no_wa || ''} ${p.telepon || ''} ${p.alamat || ''}`.toLowerCase().includes(q);
+    return `${p.nama || ''} ${p.telepon || ''} ${p.kode_toko || ''} ${p.alamat || ''}`.toLowerCase().includes(q);
   });
 
   const listHtml = errorMsg
@@ -668,16 +692,17 @@ function renderKelolaPelanggan(targetId = 'menu-container', errorMsg = '') {
         ? `<div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">${filtered.map((p) => {
             const keyId = p.id ?? p.nama;
             const isToko = Boolean(p.is_toko);
+            const kodeToko = String(p.kode_toko || '').trim().toLowerCase();
             const warna = String(p.warna || '').trim();
             return [
               '<div class="modern-card p-4 space-y-2">',
               '  <div class="flex items-start justify-between gap-2">',
               '    <div class="min-w-0">',
-              `      <p class="text-sm font-black text-slate-800 uppercase truncate flex items-center gap-1.5">${warna ? `<span class="w-2.5 h-2.5 rounded-full shrink-0" style="background:${_admAttr(warna)}"></span>` : ''}<span>${_admEsc(p.nama || '-')}</span></p>`,
-              `      <p class="text-[11px] font-mono text-slate-400 mt-0.5">${_admEsc(p.no_wa || p.telepon || '-')}</p>`,
+              `      <p class="text-sm font-black text-slate-800 uppercase truncate flex items-center gap-1.5">${warna ? `<span class="w-2.5 h-2.5 rounded-full border border-slate-300/90 shrink-0" style="background:${_admAttr(warna)}"></span>` : ''}<span>${_admEsc(p.nama || '-')}</span></p>`,
+              `      <p class="text-[11px] font-mono text-slate-400 mt-0.5">${_admEsc(p.telepon || '-')}</p>`,
               '    </div>',
               isToko
-                ? '<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 text-[10px] font-black shrink-0">TOKO</span>'
+                ? `<span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 text-[10px] font-black shrink-0 uppercase">TOKO${kodeToko ? ' • ' + _admEsc(kodeToko) : ''}</span>`
                 : '<span class="px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[10px] font-bold shrink-0">UMUM</span>',
               '  </div>',
               p.alamat ? `<p class="text-[11px] text-slate-500 truncate">${_admEsc(p.alamat)}</p>` : '',
@@ -694,7 +719,7 @@ function renderKelolaPelanggan(targetId = 'menu-container', errorMsg = '') {
     '  <div class="modern-card p-4 sm:p-5 flex flex-wrap items-center justify-between gap-3">',
     '    <div>',
     '      <h2 class="text-base sm:text-lg font-black text-slate-800 flex items-center gap-2"><i data-lucide="users" class="w-5 h-5 text-emerald-600"></i><span>Kelola Pelanggan</span></h2>',
-    `      <p class="text-xs text-slate-500 mt-0.5">${_admState.pelangganRows.length} pelanggan terdaftar • Cascade nama &amp; warna otomatis</p>`,
+    `      <p class="text-xs text-slate-500 mt-0.5">${_admState.pelangganRows.length} pelanggan terdaftar • Cascade nama otomatis</p>`,
     '    </div>',
     '    <div class="flex items-center gap-2">',
     '      <button type="button" onclick="_admOpenEditPelanggan(null)" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black"><i data-lucide="user-plus" class="w-4 h-4"></i><span>Tambah</span></button>',
@@ -702,7 +727,7 @@ function renderKelolaPelanggan(targetId = 'menu-container', errorMsg = '') {
     '    </div>',
     '  </div>',
     '  <div class="modern-card p-3">',
-    `    <input type="text" id="adm-pel-search" value="${_admAttr(_admState.pelangganSearch)}" oninput="_admOnPelSearch(this.value)" placeholder="Cari nama, nomor WA, atau alamat..." class="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm outline-none focus:ring-2 focus:ring-emerald-400">`,
+    `    <input type="text" id="adm-pel-search" value="${_admAttr(_admState.pelangganSearch)}" oninput="_admOnPelSearch(this.value)" placeholder="Cari nama, telepon, kode toko, atau alamat..." class="w-full px-3.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm outline-none focus:ring-2 focus:ring-emerald-400">`,
     '  </div>',
     listHtml,
     '</div>'
@@ -724,17 +749,32 @@ function _admOnPelSearch(val) {
 function _admOpenEditPelanggan(keyId) {
   const row = keyId ? _admState.pelangganRows.find((p) => String(p.id ?? p.nama) === String(keyId)) : null;
   _admState.editPelangganRow = row || null;
+  const warnaInit = _admNormalizeHex(row?.warna, '#FFFFFF');
+  const isTokoInit = Boolean(row?.is_toko);
+  const kodeTokoOptions = _admGetPelangganKodeTokoOptions();
   _ensureAdminModalHost();
   document.getElementById('adm-modal-title').innerHTML = row
     ? '<i data-lucide="pencil" class="w-4 h-4 text-emerald-600"></i> Edit Pelanggan (Cascade)'
     : '<i data-lucide="user-plus" class="w-4 h-4 text-emerald-600"></i> Tambah Pelanggan';
   document.getElementById('adm-modal-body').innerHTML = [
-    `<div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Nama Pelanggan *</label><input type="text" id="ep-nama" value="${_admAttr(row?.nama || '')}" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold uppercase outline-none"></div>`,
-    `<div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">No. WhatsApp / Telepon</label><input type="text" id="ep-wa" value="${_admAttr(row?.no_wa || row?.telepon || '')}" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono outline-none"></div>`,
-    `<div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Alamat</label><input type="text" id="ep-alamat" value="${_admAttr(row?.alamat || '')}" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none"></div>`,
+    `<div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Nama Pelanggan *</label><input type="text" id="ep-nama" value="${_admAttr(row?.nama || '')}" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold uppercase outline-none focus:ring-2 focus:ring-emerald-400"></div>`,
+    `<div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">No. WhatsApp / Telepon</label><input type="text" id="ep-wa" value="${_admAttr(row?.telepon || '')}" placeholder="08..." class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono outline-none focus:ring-2 focus:ring-emerald-400"></div>`,
+    `<div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Alamat</label><input type="text" id="ep-alamat" value="${_admAttr(row?.alamat || '')}" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-emerald-400"></div>`,
     '<div class="grid grid-cols-2 gap-3 items-center">',
-    `  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Warna Badge</label><input type="color" id="ep-warna" value="${_admAttr(row?.warna || '#2563eb')}" class="w-full h-9 p-1 bg-white border border-slate-200 rounded-xl cursor-pointer"></div>`,
-    `  <label class="flex items-center gap-2 pt-4 text-xs font-bold text-slate-700 cursor-pointer"><input type="checkbox" id="ep-is-toko" class="w-4 h-4 accent-amber-500" ${row?.is_toko ? 'checked' : ''}><span>Member / Toko</span></label>`,
+    '  <div>',
+    '    <label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Warna Badge</label>',
+    '    <div class="flex items-center gap-2">',
+    `      <input type="color" id="ep-warna" value="${_admAttr(warnaInit)}" oninput="const l = document.getElementById('ep-warna-hex'); if (l) l.textContent = this.value.toUpperCase();" class="w-12 h-9 p-1 bg-white border border-slate-200 rounded-xl cursor-pointer shrink-0">`,
+    `      <span id="ep-warna-hex" class="text-[11px] font-mono font-bold text-slate-600">${_admEsc(warnaInit)}</span>`,
+    '    </div>',
+    '  </div>',
+    `  <label class="flex items-center gap-2 pt-4 text-xs font-bold text-slate-700 cursor-pointer"><input type="checkbox" id="ep-is-toko" onchange="document.getElementById('ep-kode-toko-wrap')?.classList.toggle('hidden', !this.checked)" class="w-4 h-4 accent-amber-500" ${isTokoInit ? 'checked' : ''}><span>Member / Toko</span></label>`,
+    '</div>',
+    `<div id="ep-kode-toko-wrap" class="${isTokoInit ? '' : 'hidden'} space-y-1 p-3 rounded-xl bg-amber-50/70 border border-amber-200/80">`,
+    '  <label class="block text-[10px] font-extrabold uppercase text-amber-800">Kode Toko / Channel</label>',
+    `  <input type="text" id="ep-kode-toko" list="adm-pel-kode-toko-list" value="${_admAttr(row?.kode_toko || '')}" placeholder="mis. galeri, shopee_blimi" class="w-full px-3 py-2 bg-white border border-amber-200 rounded-xl text-xs font-mono lowercase outline-none focus:ring-2 focus:ring-amber-400">`,
+    `  <datalist id="adm-pel-kode-toko-list">${kodeTokoOptions.map((k) => `<option value="${_admAttr(k)}"></option>`).join('')}</datalist>`,
+    '  <p class="text-[10px] text-amber-700/80">Digunakan untuk mencocokkan harga khusus pada kolom <code>harga_toko</code> di katalog stok.</p>',
     '</div>',
     row ? '<p class="text-[10px] text-amber-700 bg-amber-50 border border-amber-200 p-2 rounded-lg">Jika nama diubah, sistem akan ikut menyelaraskan nama pada tabel <code>piutang</code> &amp; <code>transaksi</code>.</p>' : ''
   ].join('\n');
@@ -750,18 +790,36 @@ async function _admSavePelanggan() {
   const nama = String(document.getElementById('ep-nama')?.value || '').trim().toUpperCase();
   if (!nama) { _admToast('warning', 'Nama pelanggan wajib diisi.'); return false; }
 
+  const oldRow = _admState.editPelangganRow;
+  const dup = _admState.pelangganRows.some((p) => {
+    if (oldRow) {
+      const sameRow = (oldRow.id !== undefined && oldRow.id !== null)
+        ? String(p.id) === String(oldRow.id)
+        : String(p.nama || '').trim().toUpperCase() === String(oldRow.nama || '').trim().toUpperCase();
+      if (sameRow) return false;
+    }
+    return String(p.nama || '').trim().toUpperCase() === nama;
+  });
+  if (dup) { _admToast('warning', `Nama pelanggan "${nama}" sudah terdaftar.`); return false; }
+
+  const isToko = Boolean(document.getElementById('ep-is-toko')?.checked);
+  const rawKodeToko = String(document.getElementById('ep-kode-toko')?.value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, '_');
+
   const payload = {
     nama,
-    no_wa: String(document.getElementById('ep-wa')?.value || '').trim() || null,
+    telepon: String(document.getElementById('ep-wa')?.value || '').trim() || null,
     alamat: String(document.getElementById('ep-alamat')?.value || '').trim() || null,
-    warna: String(document.getElementById('ep-warna')?.value || '').trim() || null,
-    is_toko: Boolean(document.getElementById('ep-is-toko')?.checked)
+    warna: _admNormalizeHex(document.getElementById('ep-warna')?.value, '#FFFFFF'),
+    is_toko: isToko,
+    kode_toko: isToko ? (rawKodeToko || null) : null
   };
 
   _admState.isSaving = true;
   if (typeof showLoading === 'function') showLoading('Menyimpan data pelanggan...');
   try {
-    const oldRow = _admState.editPelangganRow;
     if (!oldRow) {
       const { error } = await supabaseClient.from('pelanggan').insert([payload]);
       if (error) throw error;
@@ -772,15 +830,36 @@ async function _admSavePelanggan() {
       const { error } = await q;
       if (error) throw error;
 
-      const oldNama = String(oldRow.nama || '').trim().toUpperCase();
+      const oldRaw = String(oldRow.nama || '');
+      const oldNama = oldRaw.trim().toUpperCase();
       if (oldNama && oldNama !== nama) {
-        await supabaseClient.from('piutang').update({ nama_pelanggan: nama }).eq('nama_pelanggan', oldNama);
-        await supabaseClient.from('transaksi').update({ subjek: nama }).eq('subjek', oldNama);
+        const oldMatches = Array.from(new Set([oldRaw, oldRaw.trim(), oldNama].filter(Boolean)));
+        const cascadeWarnings = [];
+
+        const { error: errPiutang } = await supabaseClient
+          .from('piutang')
+          .update({ nama_pelanggan: nama })
+          .in('nama_pelanggan', oldMatches);
+        if (errPiutang) cascadeWarnings.push(`piutang: ${errPiutang.message}`);
+
+        const { error: errTrx } = await supabaseClient
+          .from('transaksi')
+          .update({ subjek: nama })
+          .in('subjek', oldMatches);
+        if (errTrx) cascadeWarnings.push(`transaksi: ${errTrx.message}`);
+
+        if (cascadeWarnings.length) {
+          _admToast('warning', `Pelanggan "${nama}" tersimpan, namun sebagian cascade gagal (${cascadeWarnings.join('; ')}).`, 5000);
+        } else {
+          _admToast('success', `Pelanggan "${nama}" diperbarui beserta riwayat piutang & transaksi.`);
+        }
+      } else {
+        _admToast('success', `Pelanggan "${nama}" diperbarui.`);
       }
-      _admToast('success', `Pelanggan "${nama}" diperbarui.`);
     }
     _admCloseModal();
     await fetchKelolaPelanggan();
+    if (typeof fetchPelanggan === 'function') fetchPelanggan({ silent: true }).catch(() => {});
     return true;
   } catch (err) {
     _admToast('error', err.message, 4000);
@@ -790,7 +869,6 @@ async function _admSavePelanggan() {
     if (typeof hideLoading === 'function') hideLoading();
   }
 }
-
 // ============================================================================
 // PAKSA UPDATE SEMUA PERANGKAT (NAIKKAN VERSI app_settings)
 // ============================================================================
