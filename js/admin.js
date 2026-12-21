@@ -41,15 +41,119 @@ function _admUnmask(v) {
   if (typeof unmask === 'function') return unmask(v);
   return parseInt(String(v ?? '').replace(/[^0-9-]/g, ''), 10) || 0;
 }
+function _admFormatNum(val) {
+  const n = Math.round(Number(val ?? 0));
+  return (Number.isFinite(n) && n > 0) ? n.toLocaleString('id-ID') : '';
+}
 function _admMask(el) {
-  if (typeof maskNominal === 'function') return maskNominal(el);
   if (el && typeof el === 'object' && 'value' in el) {
+    if (typeof maskNominal === 'function') return maskNominal(el);
     const n = _admUnmask(el.value);
     el.value = n > 0 ? n.toLocaleString('id-ID') : '';
     return el.value;
   }
-  const n = _admUnmask(el);
-  return n > 0 ? n.toLocaleString('id-ID') : '';
+  return _admFormatNum(el);
+}
+function _admParseHargaToko(raw) {
+  if (typeof parseHargaTokoMap === 'function') {
+    const m = parseHargaTokoMap(raw);
+    return (m && typeof m === 'object' && !Array.isArray(m)) ? { ...m } : {};
+  }
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return { ...raw };
+  if (typeof raw === 'string' && raw.trim()) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { ...parsed };
+    } catch (_) {}
+  }
+  return {};
+}
+function _admGetStokKey(r) {
+  return r?.id ?? r?.nama_barang ?? r?.nama ?? '';
+}
+function _admGetStokNama(r) {
+  return String(r?.nama_barang ?? r?.nama ?? '').trim();
+}
+function _admGetStokQty(r) {
+  const raw = r?.sisa_stok;
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+function _admGetKategoriList() {
+  return Array.from(new Set(
+    _admState.stokRows.map((r) => String(r.kategori || 'UMUM').trim().toUpperCase()).filter(Boolean)
+  )).sort();
+}
+function _admGetKnownTokoKeys() {
+  const keys = new Set();
+  if (typeof getKnownKodeTokoList === 'function') {
+    (getKnownKodeTokoList() || []).forEach((k) => {
+      const c = String(k || '').trim().toLowerCase();
+      if (c) keys.add(c);
+    });
+  }
+  _admState.stokRows.forEach((r) => {
+    Object.keys(_admParseHargaToko(r.harga_toko)).forEach((k) => {
+      const c = String(k || '').trim().toLowerCase();
+      if (c) keys.add(c);
+    });
+  });
+  return Array.from(keys).sort();
+}
+function _admBuildTokoPriceRowHtml(key = '', val = '') {
+  const valStr = (val !== '' && val !== null && val !== undefined && Number(val) === 0) ? '0' : _admFormatNum(val);
+  return [
+    '<div data-toko-price-row="1" class="flex items-center gap-2">',
+    `  <input type="text" list="adm-toko-key-list" data-toko-key="1" value="${_admAttr(key)}" placeholder="kode_toko (mis. galeri)" class="flex-1 min-w-0 px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-[11px] font-mono lowercase outline-none focus:ring-2 focus:ring-indigo-400">`,
+    `  <input type="text" inputmode="numeric" data-toko-val="1" value="${_admAttr(valStr)}" oninput="_admMask(this)" placeholder="0" class="w-28 shrink-0 px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-[11px] font-mono font-bold text-right outline-none focus:ring-2 focus:ring-indigo-400">`,
+    '  <button type="button" onclick="this.closest(\'[data-toko-price-row]\')?.remove()" class="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 shrink-0" title="Hapus channel"><i data-lucide="trash-2" class="w-3.5 h-3.5"></i></button>',
+    '</div>'
+  ].join('\n');
+}
+function _admAddHargaTokoRow(listId) {
+  const host = document.getElementById(listId);
+  if (!host) return;
+  const hint = host.parentElement?.querySelector('[data-toko-empty-hint]');
+  if (hint) hint.remove();
+  const wrap = document.createElement('div');
+  wrap.innerHTML = _admBuildTokoPriceRowHtml('', '');
+  const rowEl = wrap.firstElementChild;
+  if (rowEl) {
+    host.appendChild(rowEl);
+    if (typeof refreshIcons === 'function') refreshIcons(rowEl);
+    const keyInput = rowEl.querySelector('[data-toko-key]');
+    if (keyInput) keyInput.focus();
+  }
+}
+function _admCollectHargaTokoEditor(listId) {
+  const host = document.getElementById(listId);
+  const result = {};
+  if (!host) return result;
+  host.querySelectorAll('[data-toko-price-row]').forEach((row) => {
+    const key = String(row.querySelector('[data-toko-key]')?.value || '').trim().toLowerCase();
+    if (!key) return;
+    const rawVal = row.querySelector('[data-toko-val]')?.value || '';
+    result[key] = Math.round(Math.max(0, _admUnmask(rawVal)));
+  });
+  return result;
+}
+function _admBuildTokoPriceEditorHtml(listId, initialMap = {}) {
+  const entries = Object.entries(initialMap || {}).sort((a, b) => a[0].localeCompare(b[0]));
+  const knownKeys = _admGetKnownTokoKeys();
+  return [
+    '<div class="space-y-2 p-3 rounded-xl bg-amber-50/60 border border-amber-200/80">',
+    '  <div class="flex items-center justify-between gap-2">',
+    '    <label class="text-[10px] font-extrabold uppercase tracking-wider text-amber-800">Harga Khusus Toko / Channel</label>',
+    `    <button type="button" onclick="_admAddHargaTokoRow('${_admJsArg(listId)}')" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-black"><i data-lucide="plus" class="w-3 h-3"></i><span>Tambah</span></button>`,
+    '  </div>',
+    `  <datalist id="adm-toko-key-list">${knownKeys.map((k) => `<option value="${_admAttr(k)}"></option>`).join('')}</datalist>`,
+    `  <div id="${_admAttr(listId)}" class="space-y-1.5">`,
+    entries.length ? entries.map(([k, v]) => _admBuildTokoPriceRowHtml(k, v)).join('\n') : '',
+    '  </div>',
+    entries.length ? '' : '  <p data-toko-empty-hint="1" class="text-[10px] text-amber-700/80">Belum ada harga khusus per channel. Klik Tambah bila diperlukan.</p>',
+    '</div>'
+  ].join('\n');
 }
 function _admToast(type, msg, dur = 2800) {
   if (typeof toast === 'function') toast(type, msg, dur);
@@ -137,7 +241,8 @@ async function fetchKelolaStok(options = {}) {
   const shouldRender = options.render !== false;
   if (shouldRender && typeof showLoading === 'function') showLoading('Memuat katalog stok & harga...');
   try {
-    const rows = await _admFetchAll('stok', 'nama');
+    const rows = await _admFetchAll('stok', 'nama_barang');
+    rows.sort((a, b) => _admGetStokNama(a).localeCompare(_admGetStokNama(b), 'id', { sensitivity: 'base' }));
     _admState.stokRows = rows;
     window.dataStokGlobal = rows;
     if (typeof window.syncStokCache === 'function') window.syncStokCache(rows);
@@ -157,17 +262,18 @@ function renderKelolaStok(targetId = 'menu-container', errorMsg = '') {
   if (!container) return;
 
   const shops = _admGetShops();
-  const categories = Array.from(new Set(
-    _admState.stokRows.map((r) => String(r.kategori || 'UMUM').trim().toUpperCase()).filter(Boolean)
-  )).sort();
+  const isAdmin = _admIsAdmin();
+  const categories = _admGetKategoriList();
 
   const q = _admState.stokSearch.trim().toLowerCase();
   const fKat = _admState.stokKategoriFilter.trim().toUpperCase();
   const filtered = _admState.stokRows.filter((r) => {
+    const namaRaw = _admGetStokNama(r);
     const kat = String(r.kategori || 'UMUM').trim().toUpperCase();
     if (fKat && kat !== fKat) return false;
     if (q) {
-      const hay = `${r.nama || ''} ${kat} ${r.kode || ''} ${r.barcode || ''} ${r.satuan || ''}`.toLowerCase();
+      const tokoKeys = Object.keys(_admParseHargaToko(r.harga_toko)).join(' ');
+      const hay = `${namaRaw} ${kat} ${tokoKeys}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -177,29 +283,44 @@ function renderKelolaStok(targetId = 'menu-container', errorMsg = '') {
     ? `<div class="modern-card p-6 text-center text-xs font-bold text-rose-600">${_admEsc(errorMsg)}</div>`
     : (filtered.length
         ? `<div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">${filtered.map((r) => {
-            const keyId = r.id ?? r.nama;
-            const nama = String(r.nama || '-').toUpperCase();
-            const kat = String(r.kategori || 'UMUM').toUpperCase();
-            const hJual = Number(r.harga_jual ?? r.harga ?? 0);
-            const hToko = Number(r.harga_toko ?? r.harga_grosir ?? hJual);
-            const hModal = Number(r.harga_modal ?? r.modal ?? 0);
-            const stokVal = Number(r.stok ?? 0);
+            const keyId = _admGetStokKey(r);
+            const nama = (_admGetStokNama(r) || '-').toUpperCase();
+            const kat = String(r.kategori || 'UMUM').trim().toUpperCase() || 'UMUM';
+            const hUmum = Number(r.harga_jual_umum ?? 0) || 0;
+            const hReseller = Number(r.harga_jual_reseller ?? 0) || 0;
+            const hModal = Number(r.harga_beli_terbaru ?? 0) || 0;
+            const tokoMap = _admParseHargaToko(r.harga_toko);
+            const tokoEntries = Object.entries(tokoMap)
+              .filter(([, v]) => Number(v) > 0)
+              .sort((a, b) => a[0].localeCompare(b[0]));
+            const tokoShown = tokoEntries.slice(0, 4);
+            const tokoExtra = tokoEntries.length - tokoShown.length;
+            const tokoChipsHtml = tokoEntries.length
+              ? `<div class="flex flex-wrap gap-1 pt-0.5">${tokoShown.map(([k, v]) => `<span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200/70 text-[9px] font-bold font-mono">${_admEsc(k)}: ${_admEsc(_admRp(v, false))}</span>`).join('')}${tokoExtra > 0 ? `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-500 text-[9px] font-bold">+${tokoExtra}</span>` : ''}</div>`
+              : '';
+            const stokQty = _admGetStokQty(r);
+            const stokLabel = stokQty === null ? '-' : stokQty.toLocaleString('id-ID');
+            const stokBadgeCls = stokQty === null
+              ? 'bg-slate-100 text-slate-500'
+              : (stokQty <= 5 ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700');
+
             return [
               '<div class="modern-card p-4 space-y-2.5">',
               '  <div class="flex items-start justify-between gap-2">',
               '    <div class="min-w-0">',
-              `      <p class="text-sm font-black text-slate-800 uppercase truncate">${_admEsc(nama)}</p>`,
-              `      <p class="text-[10px] font-bold text-indigo-600 uppercase mt-0.5">${_admEsc(kat)}${r.satuan ? ' • ' + _admEsc(r.satuan) : ''}</p>`,
+              `      <p class="text-sm font-black text-slate-800 uppercase truncate" title="${_admAttr(nama)}">${_admEsc(nama)}</p>`,
+              `      <p class="text-[10px] font-bold text-indigo-600 uppercase mt-0.5">${_admEsc(kat)}</p>`,
               '    </div>',
-              `    <span class="px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 ${stokVal <= 5 ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700'}">Stok: ${stokVal}</span>`,
+              `    <span class="px-2 py-0.5 rounded-full text-[10px] font-black shrink-0 ${stokBadgeCls}">Stok: ${_admEsc(stokLabel)}</span>`,
               '  </div>',
-              '  <div class="grid grid-cols-3 gap-2 text-[11px] pt-1 border-t border-slate-100">',
-              `    <div><p class="text-[9px] font-bold uppercase text-slate-400">Umum</p><p class="font-mono font-black text-slate-800">${_admEsc(_admRp(hJual, false))}</p></div>`,
-              `    <div><p class="text-[9px] font-bold uppercase text-slate-400">Toko</p><p class="font-mono font-bold text-amber-600">${_admEsc(_admRp(hToko, false))}</p></div>`,
-              _admIsAdmin()
+              `  <div class="grid ${isAdmin ? 'grid-cols-3' : 'grid-cols-2'} gap-2 text-[11px] pt-1 border-t border-slate-100">`,
+              `    <div><p class="text-[9px] font-bold uppercase text-slate-400">Umum</p><p class="font-mono font-black text-slate-800">${_admEsc(_admRp(hUmum, false))}</p></div>`,
+              `    <div><p class="text-[9px] font-bold uppercase text-slate-400">Reseller</p><p class="font-mono font-bold text-amber-600">${_admEsc(_admRp(hReseller, false))}</p></div>`,
+              isAdmin
                 ? `    <div class="text-right"><p class="text-[9px] font-bold uppercase text-slate-400">Modal</p><p class="font-mono font-bold text-slate-500">${_admEsc(_admRp(hModal, false))}</p></div>`
-                : '    <div></div>',
+                : '',
               '  </div>',
+              tokoChipsHtml,
               '  <div class="flex justify-end gap-1.5 pt-1">',
               `    <button type="button" onclick="_admOpenEditStok('${_admJsArg(keyId)}')" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-700 text-white text-[11px] font-bold"><i data-lucide="pencil" class="w-3 h-3"></i><span>Edit</span></button>`,
               '  </div>',
@@ -224,7 +345,7 @@ function renderKelolaStok(targetId = 'menu-container', errorMsg = '') {
     '  <div class="modern-card p-3 flex flex-col sm:flex-row gap-2">',
     '    <div class="relative flex-1 min-w-0">',
     '      <i data-lucide="search" class="absolute left-3 top-2.5 w-4 h-4 text-slate-400"></i>',
-    `      <input type="text" id="adm-stok-search" value="${_admAttr(_admState.stokSearch)}" oninput="_admOnStokSearch(this.value)" placeholder="Cari nama barang, kategori, kode..." class="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm outline-none focus:ring-2 focus:ring-indigo-400">`,
+    `      <input type="text" id="adm-stok-search" value="${_admAttr(_admState.stokSearch)}" oninput="_admOnStokSearch(this.value)" placeholder="Cari nama barang, kategori, kode toko..." class="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm outline-none focus:ring-2 focus:ring-indigo-400">`,
     '    </div>',
     '    <select onchange="_admState.stokKategoriFilter = this.value; renderKelolaStok()" class="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none">',
     '      <option value="">Semua Kategori</option>',
@@ -237,7 +358,6 @@ function renderKelolaStok(targetId = 'menu-container', errorMsg = '') {
 
   if (typeof refreshIcons === 'function') refreshIcons(container);
 }
-
 function _admOnStokSearch(val) {
   _admState.stokSearch = String(val || '');
   clearTimeout(_admState.stokSearchTimer);
@@ -251,6 +371,7 @@ function _admOnStokSearch(val) {
 function openModalTambahBarang(presetNama = '') {
   _admState.editStokRow = null;
   _ensureAdminModalHost();
+  const categories = _admGetKategoriList();
   document.getElementById('adm-modal-title').innerHTML = '<i data-lucide="package-plus" class="w-4 h-4 text-indigo-600"></i> Tambah Barang Baru';
   document.getElementById('adm-modal-body').innerHTML = [
     '<div class="space-y-1">',
@@ -259,19 +380,23 @@ function openModalTambahBarang(presetNama = '') {
     '  <p id="nb-nama-status" class="text-[10px] font-bold text-slate-400 min-h-[14px]"></p>',
     '</div>',
     '<div class="grid grid-cols-2 gap-3">',
-    '  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Kategori</label><input type="text" id="nb-kategori" value="UMUM" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold uppercase outline-none focus:ring-2 focus:ring-indigo-500"></div>',
-    '  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Satuan</label><input type="text" id="nb-satuan" value="PCS" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold uppercase outline-none focus:ring-2 focus:ring-indigo-500"></div>',
+    '  <div>',
+    '    <label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Kategori</label>',
+    '    <input type="text" id="nb-kategori" list="adm-kat-list" value="UMUM" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold uppercase outline-none focus:ring-2 focus:ring-indigo-500">',
+    `    <datalist id="adm-kat-list">${categories.map((k) => `<option value="${_admAttr(k)}"></option>`).join('')}</datalist>`,
+    '  </div>',
+    '  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Stok Awal</label><input type="number" id="nb-stok" step="any" value="0" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold outline-none focus:ring-2 focus:ring-indigo-500"></div>',
     '</div>',
     '<div class="grid grid-cols-2 sm:grid-cols-3 gap-3">',
-    '  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Harga Umum</label><input type="text" inputmode="numeric" id="nb-harga-jual" oninput="_admMask(this)" placeholder="0" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-right outline-none"></div>',
-    '  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Harga Toko</label><input type="text" inputmode="numeric" id="nb-harga-toko" oninput="_admMask(this)" placeholder="0" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-right outline-none"></div>',
-    '  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Harga Modal</label><input type="text" inputmode="numeric" id="nb-harga-modal" oninput="_admMask(this)" placeholder="0" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-right outline-none"></div>',
+    '  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Harga Umum</label><input type="text" inputmode="numeric" id="nb-harga-umum" oninput="_admMask(this)" placeholder="0" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-right outline-none"></div>',
+    '  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Harga Reseller</label><input type="text" inputmode="numeric" id="nb-harga-reseller" oninput="_admMask(this)" placeholder="0" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-right outline-none"></div>',
+    '  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Harga Beli / Modal</label><input type="text" inputmode="numeric" id="nb-harga-modal" oninput="_admMask(this)" placeholder="0" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-right outline-none"></div>',
     '</div>',
-    '<div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Stok Awal</label><input type="number" id="nb-stok" value="0" min="0" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold outline-none"></div>'
+    _admBuildTokoPriceEditorHtml('nb-toko-prices', {})
   ].join('\n');
   document.getElementById('adm-modal-footer').innerHTML = [
     '<button type="button" onclick="_admCloseModal()" class="px-4 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-600 text-xs font-bold">Batal</button>',
-    '<button type="button" id="btn-simpan-barang-baru" onclick="simpanBarangBaru()" class="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-sm">Simpan Barang</button>'
+    '<button type="button" id="btn-simpan-barang-baru" onclick="simpanBarangBaru()" class="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-sm disabled:opacity-50 disabled:cursor-not-allowed">Simpan Barang</button>'
   ].join('\n');
   _admOpenModal();
   if (presetNama) cekNamaBarang(presetNama);
@@ -286,7 +411,7 @@ function cekNamaBarang(rawNama) {
     if (btn) btn.disabled = false;
     return false;
   }
-  const exists = _admState.stokRows.some((r) => String(r.nama || '').trim().toUpperCase() === clean);
+  const exists = _admState.stokRows.some((r) => _admGetStokNama(r).toUpperCase() === clean);
   if (exists) {
     if (statusEl) {
       statusEl.textContent = `Nama "${clean}" sudah terdaftar di katalog!`;
@@ -309,21 +434,25 @@ async function simpanBarangBaru() {
   if (!nama) { _admToast('warning', 'Nama barang wajib diisi.'); return false; }
   if (cekNamaBarang(nama)) { _admToast('warning', 'Nama barang sudah ada.'); return false; }
 
-  const kategori = String(document.getElementById('nb-kategori')?.value || 'UMUM').trim().toUpperCase();
-  const satuan = String(document.getElementById('nb-satuan')?.value || 'PCS').trim().toUpperCase();
-  const hargaJual = Math.max(0, _admUnmask(document.getElementById('nb-harga-jual')?.value || 0));
-  const hargaTokoRaw = Math.max(0, _admUnmask(document.getElementById('nb-harga-toko')?.value || 0));
+  const kategori = String(document.getElementById('nb-kategori')?.value || 'UMUM').trim().toUpperCase() || 'UMUM';
+  const hargaUmum = Math.max(0, _admUnmask(document.getElementById('nb-harga-umum')?.value || 0));
+  const hargaReseller = Math.max(0, _admUnmask(document.getElementById('nb-harga-reseller')?.value || 0));
   const hargaModal = Math.max(0, _admUnmask(document.getElementById('nb-harga-modal')?.value || 0));
-  const stok = Math.max(0, parseInt(document.getElementById('nb-stok')?.value || '0', 10) || 0);
+  const rawStok = String(document.getElementById('nb-stok')?.value ?? '0').trim();
+  const stokAwal = Number.isFinite(Number(rawStok)) && rawStok !== '' ? Number(rawStok) : 0;
+  const hargaTokoMap = _admCollectHargaTokoEditor('nb-toko-prices');
 
   const rowPayload = {
-    nama,
+    nama_barang: nama,
     kategori,
-    satuan,
-    harga_jual: hargaJual,
-    harga_toko: hargaTokoRaw > 0 ? hargaTokoRaw : hargaJual,
-    harga_modal: hargaModal,
-    stok
+    masuk: stokAwal > 0 ? stokAwal : 0,
+    keluar: stokAwal < 0 ? Math.abs(stokAwal) : 0,
+    sisa_stok: stokAwal,
+    harga_beli_terbaru: hargaModal,
+    harga_jual_umum: hargaUmum,
+    harga_jual_reseller: hargaReseller,
+    harga_toko: hargaTokoMap,
+    last_updated: new Date().toISOString()
   };
 
   _admState.isSaving = true;
@@ -334,6 +463,7 @@ async function simpanBarangBaru() {
     _admCloseModal();
     _admToast('success', `Barang "${nama}" berhasil ditambahkan.`);
     await fetchKelolaStok({ render: Boolean(document.getElementById('section-kelola-stok')) });
+    if (typeof fetchMasterStock === 'function') fetchMasterStock({ silent: true }).catch(() => {});
     return true;
   } catch (err) {
     _admToast('error', err.message || 'Gagal menambah barang.', 4000);
@@ -345,23 +475,39 @@ async function simpanBarangBaru() {
 }
 
 function _admOpenEditStok(keyId) {
-  const row = _admState.stokRows.find((r) => String(r.id ?? r.nama) === String(keyId));
+  const row = _admState.stokRows.find((r) => String(_admGetStokKey(r)) === String(keyId));
   if (!row) return;
   _admState.editStokRow = row;
+  const isAdmin = _admIsAdmin();
+  const categories = _admGetKategoriList();
+  const stokQty = _admGetStokQty(row);
+  const tokoMap = _admParseHargaToko(row.harga_toko);
   _ensureAdminModalHost();
   document.getElementById('adm-modal-title').innerHTML = '<i data-lucide="pencil" class="w-4 h-4 text-indigo-600"></i> Edit Barang &amp; Harga';
   document.getElementById('adm-modal-body').innerHTML = [
-    `<div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Nama Barang</label><input type="text" id="es-nama" value="${_admAttr(row.nama || '')}" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold uppercase outline-none"></div>`,
+    '<div class="space-y-1">',
+    `  <label class="block text-[10px] font-extrabold uppercase text-slate-500">Nama Barang</label><input type="text" id="es-nama" value="${_admAttr(_admGetStokNama(row))}" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold uppercase outline-none focus:ring-2 focus:ring-indigo-500">`,
+    '  <p class="text-[10px] text-slate-400">Mengubah nama hanya memperbarui master stok, tidak mengubah riwayat transaksi lama.</p>',
+    '</div>',
     '<div class="grid grid-cols-2 gap-3">',
-    `  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Kategori</label><input type="text" id="es-kategori" value="${_admAttr(row.kategori || 'UMUM')}" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold uppercase outline-none"></div>`,
-    `  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Satuan</label><input type="text" id="es-satuan" value="${_admAttr(row.satuan || 'PCS')}" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold uppercase outline-none"></div>`,
+    '  <div>',
+    `    <label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Kategori</label><input type="text" id="es-kategori" list="adm-kat-list" value="${_admAttr(row.kategori || 'UMUM')}" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold uppercase outline-none focus:ring-2 focus:ring-indigo-500">`,
+    `    <datalist id="adm-kat-list">${categories.map((k) => `<option value="${_admAttr(k)}"></option>`).join('')}</datalist>`,
+    '  </div>',
+    '  <div>',
+    `    <label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Sisa Stok</label><input type="number" id="es-stok" step="any" value="${stokQty !== null ? stokQty : ''}" placeholder="Belum diset" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold outline-none focus:ring-2 focus:ring-indigo-500">`,
+    `    <p class="text-[9px] text-slate-400 mt-0.5">Masuk: ${Number(row.masuk || 0).toLocaleString('id-ID')} • Keluar: ${Number(row.keluar || 0).toLocaleString('id-ID')}</p>`,
+    '  </div>',
     '</div>',
-    '<div class="grid grid-cols-3 gap-2">',
-    `  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Umum</label><input type="text" inputmode="numeric" id="es-harga-jual" value="${_admAttr(_admMask(row.harga_jual ?? row.harga ?? 0))}" oninput="_admMask(this)" class="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-right outline-none"></div>`,
-    `  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Toko</label><input type="text" inputmode="numeric" id="es-harga-toko" value="${_admAttr(_admMask(row.harga_toko ?? row.harga_grosir ?? 0))}" oninput="_admMask(this)" class="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-right outline-none"></div>`,
-    `  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Modal</label><input type="text" inputmode="numeric" id="es-harga-modal" value="${_admAttr(_admMask(row.harga_modal ?? row.modal ?? 0))}" oninput="_admMask(this)" class="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-right outline-none"></div>`,
+    `<div class="grid ${isAdmin ? 'grid-cols-3' : 'grid-cols-2'} gap-2">`,
+    `  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Harga Umum</label><input type="text" inputmode="numeric" id="es-harga-umum" value="${_admAttr(_admFormatNum(row.harga_jual_umum))}" oninput="_admMask(this)" placeholder="0" class="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-right outline-none"></div>`,
+    `  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Harga Reseller</label><input type="text" inputmode="numeric" id="es-harga-reseller" value="${_admAttr(_admFormatNum(row.harga_jual_reseller))}" oninput="_admMask(this)" placeholder="0" class="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-right outline-none"></div>`,
+    isAdmin
+      ? `  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Modal / Beli</label><input type="text" inputmode="numeric" id="es-harga-modal" value="${_admAttr(_admFormatNum(row.harga_beli_terbaru))}" oninput="_admMask(this)" placeholder="0" class="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-right outline-none"></div>`
+      : '',
     '</div>',
-    `<div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Stok</label><input type="number" id="es-stok" value="${Number(row.stok || 0)}" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold outline-none"></div>`
+    '<p class="text-[10px] text-slate-400 -mt-1.5">Kosongkan Sisa Stok bila tidak ingin mengubah nilai stok saat ini.</p>',
+    _admBuildTokoPriceEditorHtml('es-toko-prices', tokoMap)
   ].join('\n');
   document.getElementById('adm-modal-footer').innerHTML = [
     '<button type="button" onclick="_admCloseModal()" class="px-4 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-600 text-xs font-bold">Batal</button>',
@@ -373,25 +519,55 @@ function _admOpenEditStok(keyId) {
 async function _admSaveEditStok() {
   if (_admState.isSaving || !_admState.editStokRow || !supabaseClient) return false;
   const oldRow = _admState.editStokRow;
+  const oldNama = _admGetStokNama(oldRow);
+  const newNama = String(document.getElementById('es-nama')?.value || oldNama).trim().toUpperCase();
+  if (!newNama) { _admToast('warning', 'Nama barang wajib diisi.'); return false; }
+
+  if (newNama !== oldNama.toUpperCase()) {
+    const dup = _admState.stokRows.some((r) => {
+      const sameRow = (oldRow.id !== undefined && oldRow.id !== null)
+        ? String(r.id) === String(oldRow.id)
+        : _admGetStokNama(r).toUpperCase() === oldNama.toUpperCase();
+      return !sameRow && _admGetStokNama(r).toUpperCase() === newNama;
+    });
+    if (dup) { _admToast('warning', `Nama "${newNama}" sudah dipakai barang lain.`); return false; }
+  }
+
   const updates = {
-    nama: String(document.getElementById('es-nama')?.value || oldRow.nama).trim().toUpperCase(),
-    kategori: String(document.getElementById('es-kategori')?.value || 'UMUM').trim().toUpperCase(),
-    satuan: String(document.getElementById('es-satuan')?.value || 'PCS').trim().toUpperCase(),
-    harga_jual: Math.max(0, _admUnmask(document.getElementById('es-harga-jual')?.value || 0)),
-    harga_toko: Math.max(0, _admUnmask(document.getElementById('es-harga-toko')?.value || 0)),
-    harga_modal: Math.max(0, _admUnmask(document.getElementById('es-harga-modal')?.value || 0)),
-    stok: parseInt(document.getElementById('es-stok')?.value || '0', 10) || 0
+    nama_barang: newNama,
+    kategori: String(document.getElementById('es-kategori')?.value || 'UMUM').trim().toUpperCase() || 'UMUM',
+    harga_jual_umum: Math.max(0, _admUnmask(document.getElementById('es-harga-umum')?.value || 0)),
+    harga_jual_reseller: Math.max(0, _admUnmask(document.getElementById('es-harga-reseller')?.value || 0)),
+    harga_toko: _admCollectHargaTokoEditor('es-toko-prices'),
+    last_updated: new Date().toISOString()
   };
+
+  if (_admIsAdmin()) {
+    const modalEl = document.getElementById('es-harga-modal');
+    if (modalEl) updates.harga_beli_terbaru = Math.max(0, _admUnmask(modalEl.value || 0));
+  }
+
+  const rawStok = String(document.getElementById('es-stok')?.value ?? '').trim();
+  if (rawStok !== '') {
+    const parsedStok = Number(rawStok);
+    if (!Number.isFinite(parsedStok)) {
+      _admToast('warning', 'Nilai sisa stok tidak valid.');
+      return false;
+    }
+    updates.sisa_stok = parsedStok;
+  }
+
   _admState.isSaving = true;
   if (typeof showLoading === 'function') showLoading('Memperbarui data stok...');
   try {
     let q = supabaseClient.from('stok').update(updates);
-    q = (oldRow.id !== undefined && oldRow.id !== null) ? q.eq('id', oldRow.id) : q.eq('nama', oldRow.nama);
+    q = (oldRow.id !== undefined && oldRow.id !== null) ? q.eq('id', oldRow.id) : q.eq('nama_barang', oldNama);
     const { error } = await q;
     if (error) throw error;
     _admCloseModal();
     _admToast('success', 'Data stok diperbarui.');
     await fetchKelolaStok();
+    if (typeof fetchMasterStock === 'function') fetchMasterStock({ silent: true }).catch(() => {});
     return true;
   } catch (err) {
     _admToast('error', err.message, 4000);
@@ -401,7 +577,6 @@ async function _admSaveEditStok() {
     if (typeof hideLoading === 'function') hideLoading();
   }
 }
-
 function _admOpenCascadeKategoriModal() {
   const categories = Array.from(new Set(
     _admState.stokRows.map((r) => String(r.kategori || 'UMUM').trim().toUpperCase()).filter(Boolean)
@@ -434,11 +609,19 @@ async function _admExecuteCascadeKategori() {
   }
   if (typeof showLoading === 'function') showLoading(`Memindahkan kategori ${lama} -> ${baru}...`);
   try {
-    const { error } = await supabaseClient.from('stok').update({ kategori: baru }).eq('kategori', lama);
+    const rawMatches = Array.from(new Set(
+      _admState.stokRows
+        .filter((r) => r.kategori !== null && r.kategori !== undefined && String(r.kategori).trim().toUpperCase() === lama)
+        .map((r) => r.kategori)
+    ));
+    let qCasc = supabaseClient.from('stok').update({ kategori: baru, last_updated: new Date().toISOString() });
+    qCasc = rawMatches.length ? qCasc.in('kategori', rawMatches) : qCasc.eq('kategori', lama);
+    const { error } = await qCasc;
     if (error) throw error;
     _admCloseModal();
     _admToast('success', `Kategori "${lama}" berhasil diubah menjadi "${baru}".`);
     await fetchKelolaStok();
+    if (typeof fetchMasterStock === 'function') fetchMasterStock({ silent: true }).catch(() => {});
     return true;
   } catch (err) {
     _admToast('error', err.message, 4000);
