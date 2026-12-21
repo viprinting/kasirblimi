@@ -3048,18 +3048,60 @@ async function deleteTransactionSoft(idx) {
   const r = (_riwayatState.filteredRows || [])[idx];
   if (!r || !supabaseClient) return;
   if (!_isRiwayatAdmin()) { if (typeof toast === 'function') toast('error', 'Hanya Admin yang dapat menghapus transaksi.'); return; }
+  const katUpper = String(r.kategori || '').trim().toUpperCase();
+  if (katUpper === 'DIHAPUS') {
+    if (typeof toast === 'function') toast('warning', 'Transaksi ini sudah berstatus DIHAPUS.');
+    return;
+  }
+  const extraHint = katUpper === 'TRANSFER SALDO'
+    ? ' Kedua sisi transfer (-OUT & -IN) akan ikut ditandai DIHAPUS.'
+    : ' Stok dan piutang/utang terkait akan ikut disesuaikan (transaksi ber-resi wajib dibatalkan lewat alur resi/retur).';
   let ok = false;
+  let catatan = 'Tanpa Keterangan';
   if (window.Swal && typeof window.Swal.fire === 'function') {
-    const res = await window.Swal.fire({ title: 'Hapus transaksi ini?', text: 'Kategori akan diubah menjadi DIHAPUS (soft delete).', icon: 'warning', showCancelButton: true, confirmButtonColor: '#e11d48', confirmButtonText: 'Ya, Hapus', cancelButtonText: 'Batal' });
+    const res = await window.Swal.fire({
+      title: 'Hapus transaksi ini?',
+      text: `ID ${r.id} akan ditandai DIHAPUS via hapus_transaksi.${extraHint}`,
+      icon: 'warning',
+      input: 'text',
+      inputLabel: 'Alasan penghapusan (opsional)',
+      inputPlaceholder: 'Contoh: salah input / duplikat / batal',
+      inputAttributes: { maxlength: '200' },
+      showCancelButton: true,
+      confirmButtonColor: '#e11d48',
+      confirmButtonText: 'Ya, Hapus',
+      cancelButtonText: 'Batal'
+    });
     ok = res.isConfirmed;
+    if (ok) catatan = String(res.value || '').trim() || 'Tanpa Keterangan';
   } else {
-    ok = window.confirm('Hapus transaksi ini (kategori -> DIHAPUS)?');
+    const ans = window.prompt(`Hapus transaksi ${r.id}?${extraHint}\nAlasan penghapusan (opsional):`, '');
+    if (ans === null) return;
+    ok = true;
+    catatan = String(ans || '').trim() || 'Tanpa Keterangan';
   }
   if (!ok) return;
-  const { error } = await supabaseClient.from('transaksi').update({ kategori: 'DIHAPUS' }).eq('id', r.id);
-  if (error) { if (typeof toast === 'function') toast('error', error.message); return; }
+  if (typeof showLoading === 'function') showLoading('Menghapus transaksi...');
+  let rpcErr = null;
+  try {
+    const { error } = await supabaseClient.rpc('hapus_transaksi', { p_id: r.id, p_catatan: catatan });
+    rpcErr = error || null;
+  } catch (e) {
+    rpcErr = e;
+  } finally {
+    if (typeof hideLoading === 'function') hideLoading();
+  }
+  if (rpcErr) {
+    const msg = String(rpcErr.message || rpcErr || 'Gagal menghapus transaksi.');
+    if (window.Swal && typeof window.Swal.fire === 'function' && /resi_(import|return)_log/i.test(msg)) {
+      await window.Swal.fire({ title: 'Tidak bisa dihapus langsung', text: msg, icon: 'warning', confirmButtonText: 'Mengerti' });
+    } else if (typeof toast === 'function') {
+      toast('error', msg);
+    }
+    return;
+  }
   if (typeof closeGeneralModal === 'function') closeGeneralModal();
-  if (typeof toast === 'function') toast('success', 'Transaksi ditandai DIHAPUS.');
+  if (typeof toast === 'function') toast('success', 'Transaksi ditandai DIHAPUS & stok/saldo terkait disesuaikan.');
   if (typeof window.fetchBalances === 'function') window.fetchBalances({ silent: true }).catch(() => {});
   await fetchTransactions({ force: true, showLoading: false });
 }
