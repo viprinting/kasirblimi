@@ -1,19 +1,30 @@
 // js/resi-upload-batch.js
-// Upload Batch Foto Resi E-Commerce -> Kompresi & Hint QR/Barcode -> Edge Function (Gemini Vision) -> Pending resi_import_log
+// Upload Batch Foto & PDF Resi E-Commerce -> Kompresi / Render per Halaman PDF & Hint QR/Barcode -> Edge Function (Gemini Vision) -> Pending resi_import_log
 
 (function () {
   const EDGE_FN_NAME = 'upload-resi-batch';
   const MAX_CONCURRENCY = 2;
   const MAX_DIM_PX = 1400;
   const JPEG_QUALITY = 0.82;
+  const PDF_MAX_DIM_PX = 1600;
+  const PDF_JPEG_QUALITY = 0.85;
+  const MAX_PDF_PAGES = 100;
   const QR_TIMEOUT_MS = 3500;
+  const PDFJS_CDN_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
+  const PDFJS_WORKER_URL = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
 
   const _ubState = {
     items: [],
     running: false,
     autoSave: true,
+    loadingPdf: 0,
     seq: 0,
     qrChain: Promise.resolve(),
+    pdfRenderChain: Promise.resolve(),
+    pdfDocs: {},
+    pdfJsPromise: null,
+    observer: null,
+    injectTimer: null,
   };
 
   function _ubEsc(v) {
@@ -49,6 +60,16 @@
     return (n / (1024 * 1024)).toFixed(2) + ' MB';
   }
 
+  function _ubIsPdfFile(file) {
+    if (!file) return false;
+    return file.type === 'application/pdf' || /\.pdf$/i.test(file.name || '');
+  }
+
+  function _ubIsImageFile(file) {
+    if (!file) return false;
+    return (file.type && file.type.startsWith('image/')) || /\.(jpe?g|png|webp|gif|bmp)$/i.test(file.name || '');
+  }
+
   function _ubGetActor() {
     try {
       if (typeof window._getPackedByLabel === 'function') {
@@ -71,6 +92,59 @@
     return '';
   }
 
+  function _ubEnsurePdfJs() {
+    if (window.pdfjsLib && typeof window.pdfjsLib.getDocument === 'function') {
+      try {
+        if (!window.pdfjsLib.GlobalWorkerOptions.workerSrc) {
+          window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_URL;
+        }
+      } catch (_) {}
+      return Promise.resolve(window.pdfjsLib);
+    }
+    if (_ubState.pdfJsPromise) return _ubState.pdfJsPromise;
+    _ubState.pdfJsPromise = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = PDFJS_CDN_URL;
+      script.async = true;
+      script.onload = () => {
+        if (window.pdfjsLib && typeof window.pdfjsLib.getDocument === 'function') {
+          try {
+            window.pdfjsLib.GlobalWorkerOptions.workerSrc = PDFJS_WORKER_URL;
+          } catch (_) {}
+          resolve(window.pdfjsLib);
+        } else {
+          _ubState.pdfJsPromise = null;
+          reject(new Error('Pustaka PDF.js gagal diinisialisasi.'));
+        }
+      };
+      script.onerror = () => {
+        _ubState.pdfJsPromise = null;
+        script.remove();
+        reject(new Error('Gagal memuat pembaca PDF (cek koneksi internet).'));
+      };
+      document.head.appendChild(script);
+    });
+    return _ubState.pdfJsPromise;
+  }
+
+  function _ubCleanupUnusedPdfDocs() {
+    const used = new Set();
+    _ubState.items.forEach((it) => {
+      if (it.pdfDocKey) used.add(it.pdfDocKey);
+    });
+    Object.keys(_ubState.pdfDocs).forEach((key) => {
+      if (!used.has(key)) {
+        const entry = _ubState.pdfDocs[key];
+        delete _ubState.pdfDocs[key];
+        try {
+          if (entry && entry.doc && typeof entry.doc.destroy === 'function') {
+            entry.doc.destroy();
+          }
+        } catch (_) {}
+      }
+    });
+  }
+
   function _ubEnsureModalMounted() {
     if (document.getElementById('modal-resi-upload-batch')) return;
     const wrap = document.createElement('div');
@@ -82,8 +156,8 @@
       '  <div class="px-4 py-3 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-2 shrink-0">',
       '    <div class="min-w-0">',
       '      <h3 class="text-sm sm:text-base font-black text-slate-800 flex items-center gap-2">',
-      '        <i data-lucide="images" class="w-4 h-4 text-indigo-600 shrink-0"></i>',
-      '        <span class="truncate">Upload Batch Foto Resi</span>',
+      '        <i data-lucide="file-up" class="w-4 h-4 text-emerald-600 shrink-0"></i>',
+      '        <span class="truncate">Upload Batch Foto &amp; PDF Resi</span>',
       '      </h3>',
       '      <p class="text-[11px] text-slate-500 mt-0.5">Baca QR/Barcode, no. resi, pengirim, produk &amp; jumlah otomatis via AI Vision</p>',
       '    </div>',
@@ -93,15 +167,20 @@
       '  </div>',
 
       '  <div class="p-3 sm:p-4 overflow-y-auto custom-scrollbar flex-1 space-y-3 bg-slate-50/50">',
-      '    <div id="ub-dropzone" onclick="document.getElementById(\'ub-file-input\').click()" class="border-2 border-dashed border-indigo-300 bg-indigo-50/50 hover:bg-indigo-50 rounded-2xl p-4 text-center cursor-pointer transition-all">',
-      '      <input id="ub-file-input" type="file" accept="image/*" multiple class="hidden" onchange="handleResiBatchFiles(this.files); this.value=\'\';">',
+      '    <div id="ub-dropzone" onclick="document.getElementById(\'ub-file-input\').click()" class="border-2 border-dashed border-emerald-300 bg-emerald-50/40 hover:bg-emerald-50 rounded-2xl p-4 text-center cursor-pointer transition-all">',
+      '      <input id="ub-file-input" type="file" accept="image/*,application/pdf,.pdf" multiple class="hidden" onchange="handleResiBatchFiles(this.files); this.value=\'\';">',
       '      <div class="flex flex-col items-center gap-1.5">',
-      '        <div class="w-10 h-10 rounded-xl bg-indigo-100 text-indigo-600 flex items-center justify-center">',
+      '        <div class="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center">',
       '          <i data-lucide="upload-cloud" class="w-5 h-5"></i>',
       '        </div>',
-      '        <p class="text-xs sm:text-sm font-black text-slate-800">Pilih atau tarik banyak foto resi ke sini</p>',
-      '        <p class="text-[11px] text-slate-500">Mendukung JPG, PNG, WebP (dikompres otomatis sebelum dikirim)</p>',
+      '        <p class="text-xs sm:text-sm font-black text-slate-800">Pilih atau tarik banyak foto / file PDF resi ke sini</p>',
+      '        <p class="text-[11px] text-slate-500">Mendukung JPG, PNG, WebP, dan PDF (1 PDF banyak halaman otomatis dipecah per halaman)</p>',
       '      </div>',
+      '    </div>',
+
+      '    <div id="ub-pdf-loading" class="hidden bg-blue-50 border border-blue-200 text-blue-800 rounded-xl px-3 py-2 text-xs font-bold flex items-center gap-2">',
+      '      <span class="inline-block w-3.5 h-3.5 border-2 border-blue-600 border-t-transparent rounded-full animate-spin shrink-0"></span>',
+      '      <span id="ub-pdf-loading-text">Membaca halaman PDF...</span>',
       '    </div>',
 
       '    <div class="flex flex-wrap items-center justify-between gap-2 bg-white border border-slate-200 rounded-xl px-3 py-2">',
@@ -114,7 +193,7 @@
 
       '    <div id="ub-progress-wrap" class="hidden bg-white border border-indigo-200 rounded-xl p-2.5 space-y-1.5">',
       '      <div class="flex items-center justify-between text-[11px] font-bold text-indigo-700">',
-      '        <span id="ub-progress-label">Memproses foto...</span>',
+      '        <span id="ub-progress-label">Memproses file...</span>',
       '        <span id="ub-progress-pct">0%</span>',
       '      </div>',
       '      <div class="w-full h-2 bg-indigo-100 rounded-full overflow-hidden">',
@@ -132,26 +211,25 @@
       '    </div>',
       '    <div class="flex items-center gap-2">',
       '      <button type="button" id="ub-btn-save-previews" onclick="saveAllResiBatchPreviews()" class="hidden px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-sm">Simpan Preview ke Pending</button>',
-      '      <button type="button" id="ub-btn-start" onclick="startResiBatchProcess()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-sm disabled:opacity-50 disabled:cursor-not-allowed">Proses Foto</button>',
+      '      <button type="button" id="ub-btn-start" onclick="startResiBatchProcess()" class="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-sm disabled:opacity-50 disabled:cursor-not-allowed">Proses File</button>',
       '    </div>',
       '  </div>',
       '</div>',
     ].join('');
     document.body.appendChild(wrap);
 
-    // Drag & Drop handlers
     const dz = wrap.querySelector('#ub-dropzone');
     if (dz) {
       dz.addEventListener('dragover', (e) => {
         e.preventDefault();
-        dz.classList.add('border-indigo-600', 'bg-indigo-100/70');
+        dz.classList.add('border-emerald-600', 'bg-emerald-100/70');
       });
       dz.addEventListener('dragleave', () => {
-        dz.classList.remove('border-indigo-600', 'bg-indigo-100/70');
+        dz.classList.remove('border-emerald-600', 'bg-emerald-100/70');
       });
       dz.addEventListener('drop', (e) => {
         e.preventDefault();
-        dz.classList.remove('border-indigo-600', 'bg-indigo-100/70');
+        dz.classList.remove('border-emerald-600', 'bg-emerald-100/70');
         if (e.dataTransfer && e.dataTransfer.files) {
           handleResiBatchFiles(e.dataTransfer.files);
         }
@@ -165,13 +243,14 @@
     // 1. Tombol di header kartu Scan QR / Pending pada form Penjualan
     const pendingBtn = document.querySelector('button[onclick*="openPendingResiListModal"]');
     if (pendingBtn && pendingBtn.parentElement && !document.getElementById('btn-upload-resi-bar')) {
+      pendingBtn.parentElement.classList.add('flex-wrap');
       const btn = document.createElement('button');
       btn.id = 'btn-upload-resi-bar';
       btn.type = 'button';
       btn.setAttribute('onclick', 'openResiUploadBatchModal()');
-      btn.className = 'px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold flex items-center gap-1.5 transition-all';
-      btn.title = 'Upload banyak foto resi sekaligus ke daftar pending';
-      btn.innerHTML = '<i data-lucide="images" class="w-3.5 h-3.5"></i><span>Upload Foto</span>';
+      btn.className = 'px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold flex items-center gap-1.5 transition-all shrink-0 whitespace-nowrap';
+      btn.title = 'Upload banyak foto atau file PDF resi sekaligus ke daftar pending';
+      btn.innerHTML = '<i data-lucide="file-up" class="w-3.5 h-3.5 shrink-0"></i><span>Foto/PDF</span>';
       pendingBtn.parentElement.insertBefore(btn, pendingBtn);
       _ubIcons(btn);
     }
@@ -185,9 +264,9 @@
         btn.id = 'btn-upload-resi-modal';
         btn.type = 'button';
         btn.setAttribute('onclick', 'openResiUploadBatchModal()');
-        btn.className = 'px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black flex items-center gap-1.5 shadow-sm transition-all';
-        btn.title = 'Upload banyak foto resi sekaligus';
-        btn.innerHTML = '<i data-lucide="upload-cloud" class="w-3.5 h-3.5"></i><span>Upload</span>';
+        btn.className = 'px-2.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-black flex items-center gap-1.5 shadow-sm transition-all shrink-0 whitespace-nowrap';
+        btn.title = 'Upload banyak foto atau file PDF resi sekaligus';
+        btn.innerHTML = '<i data-lucide="upload-cloud" class="w-3.5 h-3.5 shrink-0"></i><span>Upload</span>';
         refreshBtn.parentElement.insertBefore(btn, refreshBtn);
         _ubIcons(btn);
       }
@@ -216,35 +295,121 @@
     _ubState.autoSave = Boolean(checked);
   }
 
-  function handleResiBatchFiles(fileList) {
+  async function _ubEnqueuePdf(file) {
+    _ubState.loadingPdf += 1;
+    const loadWrap = document.getElementById('ub-pdf-loading');
+    const loadText = document.getElementById('ub-pdf-loading-text');
+    if (loadWrap) loadWrap.classList.remove('hidden');
+    if (loadText) loadText.textContent = 'Memuat PDF: ' + file.name + '...';
+    _ubRender();
+
+    try {
+      const pdfjsLib = await _ubEnsurePdfJs();
+      const buf = await file.arrayBuffer();
+      const doc = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+      const total = Number(doc.numPages || 0);
+      if (total < 1) {
+        try { await doc.destroy(); } catch (_) {}
+        _ubToast('warning', 'File PDF kosong: ' + file.name);
+        return 0;
+      }
+
+      const pagesToQueue = Math.min(total, MAX_PDF_PAGES);
+      if (total > MAX_PDF_PAGES) {
+        _ubToast('warning', file.name + ' berisi ' + total + ' halaman. Dibatasi ' + MAX_PDF_PAGES + ' halaman pertama agar perangkat tetap ringan.', 5000);
+      }
+
+      _ubState.seq += 1;
+      const docKey = 'pdf-' + Date.now() + '-' + _ubState.seq;
+      _ubState.pdfDocs[docKey] = { doc, name: file.name, total };
+
+      for (let p = 1; p <= pagesToQueue; p++) {
+        _ubState.seq += 1;
+        _ubState.items.push({
+          id: 'ub-' + Date.now() + '-' + _ubState.seq,
+          sourceType: 'pdf_page',
+          pdfDocKey: docKey,
+          pageNumber: p,
+          totalPages: total,
+          file: null,
+          name: file.name + ' (Hal. ' + p + '/' + total + ')',
+          size: file.size,
+          uploadedSize: 0,
+          status: 'QUEUED',
+          message: 'Siap dirender & dianalisis (halaman ' + p + ' dari ' + total + ')',
+          qrHint: '',
+          parsed: null,
+          existing: null,
+          record: null,
+        });
+      }
+      _ubToast('info', file.name + ': ' + pagesToQueue + ' halaman PDF ditambahkan ke antrean.', 3000);
+      return pagesToQueue;
+    } catch (err) {
+      const errName = err && err.name ? String(err.name) : '';
+      const errMsg = errName === 'PasswordException'
+        ? 'PDF terkunci password. Hapus password dulu: ' + file.name
+        : ('Gagal membaca PDF ' + file.name + ': ' + (err && err.message ? err.message : String(err)));
+      _ubToast('error', errMsg, 5000);
+      return 0;
+    } finally {
+      _ubState.loadingPdf = Math.max(0, _ubState.loadingPdf - 1);
+      if (_ubState.loadingPdf === 0 && loadWrap) loadWrap.classList.add('hidden');
+      _ubRender();
+    }
+  }
+
+  async function handleResiBatchFiles(fileList) {
     if (!fileList || !fileList.length) return;
-    let added = 0;
-    Array.from(fileList).forEach((file) => {
-      if (!file.type || !file.type.startsWith('image/')) {
-        _ubToast('warning', 'Dilewati (bukan gambar): ' + file.name, 2500);
+    if (_ubState.running) {
+      _ubToast('warning', 'Tunggu proses yang sedang berjalan selesai dulu.');
+      return;
+    }
+    const files = Array.from(fileList);
+    let addedImg = 0;
+    const pdfFiles = [];
+
+    files.forEach((file) => {
+      if (_ubIsPdfFile(file)) {
+        pdfFiles.push(file);
+        return;
+      }
+      if (!_ubIsImageFile(file)) {
+        _ubToast('warning', 'Dilewati (bukan gambar/PDF): ' + file.name, 2500);
         return;
       }
       _ubState.seq += 1;
       _ubState.items.push({
         id: 'ub-' + Date.now() + '-' + _ubState.seq,
+        sourceType: 'image',
+        pdfDocKey: '',
+        pageNumber: 0,
+        totalPages: 0,
         file,
         name: file.name,
         size: file.size,
-        status: 'QUEUED', // QUEUED | PROCESSING | PREVIEW | INSERTED | DUPLICATE | ERROR
+        uploadedSize: file.size,
+        status: 'QUEUED',
         message: 'Siap diproses',
         qrHint: '',
         parsed: null,
         existing: null,
         record: null,
       });
-      added += 1;
+      addedImg += 1;
     });
-    if (added > 0) _ubRender();
+
+    if (addedImg > 0) _ubRender();
+
+    for (const pf of pdfFiles) {
+      await _ubEnqueuePdf(pf);
+    }
   }
 
   function removeResiBatchItem(id) {
     if (_ubState.running) return;
     _ubState.items = _ubState.items.filter((it) => it.id !== id);
+    _ubCleanupUnusedPdfDocs();
     _ubRender();
   }
 
@@ -254,13 +419,13 @@
       return;
     }
     _ubState.items = [];
+    _ubCleanupUnusedPdfDocs();
     _ubRender();
   }
 
-  async function _ubComputeSha256(file) {
+  async function _ubComputeSha256Bytes(buf) {
     try {
       if (!window.crypto || !window.crypto.subtle) return '';
-      const buf = await file.arrayBuffer();
       const hash = await window.crypto.subtle.digest('SHA-256', buf);
       return Array.from(new Uint8Array(hash))
         .map((b) => b.toString(16).padStart(2, '0'))
@@ -270,8 +435,26 @@
     }
   }
 
+  async function _ubComputeSha256(file) {
+    try {
+      const buf = await file.arrayBuffer();
+      return await _ubComputeSha256Bytes(buf);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function _ubBase64ToBytes(base64) {
+    const bin = atob(base64);
+    const len = bin.length;
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    return bytes;
+  }
+
   function _ubScanQrFromFile(file) {
-    // Antrekan agar Html5Qrcode tidak bertabrakan saat 2 foto berjalan paralel
     const run = async () => {
       if (typeof window.Html5Qrcode !== 'function') return '';
       const divId = 'ub-qr-tmp-' + Math.random().toString(36).slice(2);
@@ -315,6 +498,65 @@
     return next;
   }
 
+  function _ubRenderPdfPageQueued(item) {
+    const run = async () => {
+      const entry = _ubState.pdfDocs[item.pdfDocKey];
+      if (!entry || !entry.doc) {
+        throw new Error('Dokumen PDF sudah ditutup. Silakan pilih ulang file PDF.');
+      }
+      const page = await entry.doc.getPage(item.pageNumber);
+      let canvas = null;
+      try {
+        const vp1 = page.getViewport({ scale: 1 });
+        const maxSide = Math.max(vp1.width, vp1.height) || 1;
+        const scale = Math.min(3.0, Math.max(1.0, PDF_MAX_DIM_PX / maxSide));
+        const viewport = page.getViewport({ scale });
+
+        canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(viewport.width));
+        canvas.height = Math.max(1, Math.round(viewport.height));
+        const ctx = canvas.getContext('2d', { alpha: false });
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+        const renderTask = page.render({ canvasContext: ctx, viewport });
+        await renderTask.promise;
+
+        const dataUrl = canvas.toDataURL('image/jpeg', PDF_JPEG_QUALITY);
+        const base64 = dataUrl.split(',')[1] || '';
+        if (!base64) throw new Error('Gagal merender halaman PDF ke gambar.');
+
+        const bytes = _ubBase64ToBytes(base64);
+        const sha256 = await _ubComputeSha256Bytes(bytes.buffer);
+        const safeName = item.name.replace(/[^\w.\-() ]+/g, '_') + '.jpg';
+        const pageFile = new File([new Blob([bytes], { type: 'image/jpeg' })], safeName, {
+          type: 'image/jpeg',
+        });
+        const qrHint = await _ubScanQrFromFile(pageFile);
+
+        return {
+          base64,
+          mimeType: 'image/jpeg',
+          fileSize: bytes.byteLength,
+          sha256,
+          qrHint,
+        };
+      } finally {
+        try {
+          if (typeof page.cleanup === 'function') page.cleanup();
+        } catch (_) {}
+        if (canvas) {
+          canvas.width = 0;
+          canvas.height = 0;
+        }
+      }
+    };
+
+    const next = _ubState.pdfRenderChain.then(run, run);
+    _ubState.pdfRenderChain = next.catch(() => {});
+    return next;
+  }
+
   function _ubCompressImage(file) {
     return new Promise((resolve, reject) => {
       const objUrl = URL.createObjectURL(file);
@@ -336,12 +578,14 @@
           const canvas = document.createElement('canvas');
           canvas.width = w;
           canvas.height = h;
-          const ctx = canvas.getContext('2d');
+          const ctx = canvas.getContext('2d', { alpha: false });
           ctx.fillStyle = '#ffffff';
           ctx.fillRect(0, 0, w, h);
           ctx.drawImage(img, 0, 0, w, h);
           const dataUrl = canvas.toDataURL('image/jpeg', JPEG_QUALITY);
           const base64 = dataUrl.split(',')[1] || '';
+          canvas.width = 0;
+          canvas.height = 0;
           resolve({ base64, mimeType: 'image/jpeg', width: w, height: h });
         } catch (err) {
           reject(err);
@@ -351,7 +595,7 @@
       };
       img.onerror = () => {
         URL.revokeObjectURL(objUrl);
-        reject(new Error('Format gambar tidak didukung browser (mis. HEIC). Simpan sebagai JPG/PNG.'));
+        reject(new Error('Format gambar tidak didukung browser (mis. HEIC). Simpan sebagai JPG/PNG/PDF.'));
       };
       img.src = objUrl;
     });
@@ -376,7 +620,9 @@
     }
 
     item.status = 'PROCESSING';
-    item.message = mode === 'save_only' ? 'Menyimpan ke Pending...' : 'Membaca QR & mengompres foto...';
+    item.message = mode === 'save_only'
+      ? 'Menyimpan ke Pending...'
+      : (item.sourceType === 'pdf_page' ? 'Merender halaman PDF & membaca QR...' : 'Membaca QR & mengompres foto...');
     _ubRender();
 
     try {
@@ -387,7 +633,7 @@
           dryRun: false,
           fileName: item.name,
           mimeType: 'image/jpeg',
-          fileSize: item.size,
+          fileSize: item.uploadedSize || item.size,
           sha256: item.sha256 || '',
           qrHint: item.qrHint || '',
           uploadedBy: _ubGetActor(),
@@ -395,25 +641,43 @@
           parsed: item.parsed,
         };
       } else {
-        const [sha256, compressed, qrHint] = await Promise.all([
-          _ubComputeSha256(item.file),
-          _ubCompressImage(item.file),
-          _ubScanQrFromFile(item.file),
-        ]);
+        let base64, mimeType, fileSize, sha256, qrHint;
+        if (item.sourceType === 'pdf_page') {
+          const rendered = await _ubRenderPdfPageQueued(item);
+          base64 = rendered.base64;
+          mimeType = rendered.mimeType;
+          fileSize = rendered.fileSize;
+          sha256 = rendered.sha256;
+          qrHint = rendered.qrHint;
+        } else {
+          const [imgSha, compressed, imgQr] = await Promise.all([
+            _ubComputeSha256(item.file),
+            _ubCompressImage(item.file),
+            _ubScanQrFromFile(item.file),
+          ]);
+          base64 = compressed.base64;
+          mimeType = compressed.mimeType;
+          fileSize = item.size;
+          sha256 = imgSha;
+          qrHint = imgQr;
+        }
+
+        item.uploadedSize = fileSize;
         item.sha256 = sha256;
         item.qrHint = qrHint;
-        item.message = qrHint
-          ? 'Menganalisis via AI Vision (QR: ' + qrHint + ')...'
-          : 'Menganalisis foto via AI Vision...';
+        const shortQr = qrHint && qrHint.length > 36 ? qrHint.slice(0, 36) + '...' : qrHint;
+        item.message = shortQr
+          ? 'Menganalisis via AI Vision (QR: ' + shortQr + ')...'
+          : 'Menganalisis via AI Vision...';
         _ubRender();
 
         body = {
           mode: _ubState.autoSave ? 'extract_and_save' : 'extract_only',
           dryRun: !_ubState.autoSave,
-          imageBase64: compressed.base64,
-          mimeType: compressed.mimeType,
+          imageBase64: base64,
+          mimeType,
           fileName: item.name,
-          fileSize: item.size,
+          fileSize,
           sha256,
           qrHint,
           uploadedBy: _ubGetActor(),
@@ -477,7 +741,7 @@
       if (!progWrap) return;
       progWrap.classList.remove('hidden');
       const pct = Math.round((done / total) * 100);
-      if (progLbl) progLbl.textContent = 'Memproses ' + done + ' / ' + total + ' foto...';
+      if (progLbl) progLbl.textContent = 'Memproses ' + done + ' / ' + total + ' item...';
       if (progPct) progPct.textContent = pct + '%';
       if (progBar) progBar.style.width = pct + '%';
     };
@@ -506,7 +770,7 @@
     await Promise.all(workers);
 
     _ubState.running = false;
-    if (progLbl) progLbl.textContent = 'Selesai: ' + done + ' / ' + total + ' foto.';
+    if (progLbl) progLbl.textContent = 'Selesai: ' + done + ' / ' + total + ' item.';
     _ubRender();
 
     if (insertedCount > 0 && typeof window.refreshResiPendingList === 'function') {
@@ -518,16 +782,20 @@
     if (dupCount) parts.push(dupCount + ' duplikat');
     if (errCount) parts.push(errCount + ' gagal');
     if (mode === 'extract_only' && !errCount && !dupCount) {
-      _ubToast('info', 'Semua foto selesai dibaca sebagai preview.');
+      _ubToast('info', 'Semua file selesai dibaca sebagai preview.');
     } else if (parts.length) {
       _ubToast(errCount ? 'warning' : 'success', 'Batch selesai: ' + parts.join(', ') + '.', 4500);
     }
   }
 
   function startResiBatchProcess() {
+    if (_ubState.loadingPdf > 0) {
+      _ubToast('info', 'Tunggu pembacaan halaman PDF selesai terlebih dahulu.');
+      return;
+    }
     const queued = _ubState.items.filter((it) => it.status === 'QUEUED');
     if (!queued.length) {
-      _ubToast('info', 'Pilih minimal satu foto resi baru terlebih dahulu.');
+      _ubToast('info', 'Pilih minimal satu foto atau PDF resi terlebih dahulu.');
       return;
     }
     _ubRunQueue(queued, 'extract_and_save');
@@ -553,6 +821,8 @@
     const savePrevBtn = document.getElementById('ub-btn-save-previews');
     const clearBtn = document.getElementById('ub-btn-clear');
     const progWrap = document.getElementById('ub-progress-wrap');
+    const autoSaveChk = document.getElementById('ub-auto-save');
+    if (autoSaveChk) autoSaveChk.checked = _ubState.autoSave;
     if (!listEl) return;
 
     const counts = { QUEUED: 0, PROCESSING: 0, PREVIEW: 0, INSERTED: 0, DUPLICATE: 0, ERROR: 0 };
@@ -569,18 +839,20 @@
     }
 
     if (startBtn) {
-      startBtn.disabled = _ubState.running || counts.QUEUED === 0;
+      startBtn.disabled = _ubState.running || _ubState.loadingPdf > 0 || counts.QUEUED === 0;
       startBtn.textContent = _ubState.running
         ? 'Memproses...'
-        : (counts.QUEUED > 0 ? 'Proses ' + counts.QUEUED + ' Foto' : 'Proses Foto');
+        : (_ubState.loadingPdf > 0
+            ? 'Membaca PDF...'
+            : (counts.QUEUED > 0 ? 'Proses ' + counts.QUEUED + ' Item' : 'Proses File'));
     }
     if (retryBtn) retryBtn.classList.toggle('hidden', _ubState.running || counts.ERROR === 0);
     if (savePrevBtn) savePrevBtn.classList.toggle('hidden', _ubState.running || counts.PREVIEW === 0);
-    if (clearBtn) clearBtn.disabled = _ubState.running;
+    if (clearBtn) clearBtn.disabled = _ubState.running || _ubState.loadingPdf > 0;
     if (progWrap && !_ubState.items.length) progWrap.classList.add('hidden');
 
     if (!_ubState.items.length) {
-      listEl.innerHTML = '<div class="py-8 text-center text-xs font-medium text-slate-400 bg-white rounded-xl border border-dashed border-slate-200">Belum ada foto dipilih.</div>';
+      listEl.innerHTML = '<div class="py-8 text-center text-xs font-medium text-slate-400 bg-white rounded-xl border border-dashed border-slate-200">Belum ada foto atau PDF dipilih.</div>';
       return;
     }
 
@@ -594,6 +866,13 @@
         ERROR: { cls: 'border-rose-300 bg-rose-50/40', badge: 'bg-rose-600 text-white', label: 'GAGAL' },
       };
       const st = styleMap[it.status] || styleMap.QUEUED;
+      const typeBadge = it.sourceType === 'pdf_page'
+        ? '<span class="px-1.5 py-0.5 rounded-md text-[9px] font-black bg-rose-100 text-rose-700">PDF</span>'
+        : '<span class="px-1.5 py-0.5 rounded-md text-[9px] font-black bg-sky-100 text-sky-700">IMG</span>';
+      const sizeLabel = it.sourceType === 'pdf_page'
+        ? (it.uploadedSize ? _ubFormatSize(it.uploadedSize) + ' JPEG' : '')
+        : _ubFormatSize(it.size);
+
       const p = it.parsed;
       let detailHtml = '';
       if (p) {
@@ -607,7 +886,7 @@
               '</li>';
             }).join('') +
             '</ul>'
-          : '<p class="mt-1 text-[10px] text-amber-700 font-semibold">Daftar produk tidak terbaca pada foto ini.</p>';
+          : '<p class="mt-1 text-[10px] text-amber-700 font-semibold">Daftar produk tidak terbaca pada halaman/foto ini.</p>';
 
         detailHtml = [
           '<div class="mt-2 pt-2 border-t border-slate-200/70 space-y-1 text-[11px]">',
@@ -632,8 +911,9 @@
         '    <div class="min-w-0">',
         '      <div class="flex items-center gap-1.5 flex-wrap">',
         '        <span class="px-1.5 py-0.5 rounded-md text-[9px] font-black ' + st.badge + '">' + st.label + '</span>',
+        '        ' + typeBadge,
         '        <span class="text-xs font-bold text-slate-800 truncate">' + _ubEsc(it.name) + '</span>',
-        '        <span class="text-[10px] text-slate-400">' + _ubFormatSize(it.size) + '</span>',
+        (sizeLabel ? '        <span class="text-[10px] text-slate-400">' + sizeLabel + '</span>' : ''),
         '      </div>',
         '      <p class="text-[11px] text-slate-600 mt-0.5 break-words">' + _ubEsc(it.message) + '</p>',
         '    </div>',
@@ -645,6 +925,24 @@
     }).join('');
 
     _ubIcons(listEl);
+  }
+
+  function _ubScheduleInject() {
+    if (_ubState.injectTimer) return;
+    _ubState.injectTimer = setTimeout(() => {
+      _ubState.injectTimer = null;
+      const missingBar = Boolean(
+        document.querySelector('button[onclick*="openPendingResiListModal"]') &&
+        !document.getElementById('btn-upload-resi-bar')
+      );
+      const missingModal = Boolean(
+        document.querySelector('#modal-resi-pending-list button[onclick*="refreshResiPendingList"]') &&
+        !document.getElementById('btn-upload-resi-modal')
+      );
+      if (missingBar || missingModal) {
+        _ubInjectButtons();
+      }
+    }, 120);
   }
 
   function _ubInstallHooks() {
@@ -670,10 +968,15 @@
       window.openPendingResiListModal = wrappedOpen;
     }
 
+    if (!_ubState.observer && typeof MutationObserver === 'function' && document.body) {
+      _ubState.observer = new MutationObserver(_ubScheduleInject);
+      _ubState.observer.observe(document.body, { childList: true, subtree: true });
+    }
+
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Escape') {
         const m = document.getElementById('modal-resi-upload-batch');
-        if (m && !m.classList.contains('hidden') && !_ubState.running) {
+        if (m && !m.classList.contains('hidden') && !_ubState.running && _ubState.loadingPdf === 0) {
           closeResiUploadBatchModal();
         }
       }
