@@ -41,6 +41,24 @@ const RESI_SCHEMA = {
   required: ["platform", "no_pesanan", "no_resi", "pengirim_nama", "items"],
 };
 
+const GRID_RESI_SCHEMA: Record<string, unknown> = {
+  type: "OBJECT",
+  properties: {
+    results: {
+      type: "ARRAY",
+      items: {
+        type: "OBJECT",
+        properties: {
+          slot: { type: "INTEGER" },
+          ...RESI_SCHEMA.properties,
+        },
+        required: ["slot", ...RESI_SCHEMA.required],
+      },
+    },
+  },
+  required: ["results"],
+};
+
 class GeminiRateLimitError extends Error {
   retryAfterSec: number;
   isDailyQuota: boolean;
@@ -186,6 +204,9 @@ async function callGeminiVision(params: {
   imageBase64: string;
   mimeType: string;
   qrHint: string;
+  promptOverride?: string;
+  schemaOverride?: Record<string, unknown>;
+  timeoutMs?: number;
 }) {
   const hintLine = params.qrHint
     ? `Hint hasil baca QR/Barcode dari foto: "${params.qrHint}". Gunakan untuk cross-check no_resi/no_pesanan jika cocok dengan label.`
@@ -205,8 +226,9 @@ async function callGeminiVision(params: {
   ].join("\n");
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent`;
+  const timeoutMs = Number(params.timeoutMs) > 0 ? Number(params.timeoutMs) : 25_000;
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 25_000);
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   let resp: Response;
   try {
     resp = await fetch(url, {
@@ -220,7 +242,7 @@ async function callGeminiVision(params: {
         contents: [
           {
             parts: [
-              { text: prompt },
+              { text: params.promptOverride || prompt },
               {
                 inline_data: {
                   mime_type: params.mimeType,
@@ -233,14 +255,14 @@ async function callGeminiVision(params: {
         generationConfig: {
           temperature: 0,
           responseMimeType: "application/json",
-          responseSchema: RESI_SCHEMA,
+          responseSchema: params.schemaOverride || RESI_SCHEMA,
         },
       }),
     });
   } catch (fetchErr) {
     const isAbort = fetchErr instanceof Error && fetchErr.name === "AbortError";
     if (isAbort) {
-      throw new GeminiTransientError(`Timeout AI Vision (>25 dtk) pada model ${params.model}`, 504, params.model);
+      throw new GeminiTransientError(`Timeout AI Vision (>${Math.round(timeoutMs / 1000)} dtk) pada model ${params.model}`, 504, params.model);
     }
     throw new GeminiTransientError(fetchErr instanceof Error ? fetchErr.message : String(fetchErr), 503, params.model);
   } finally {
@@ -556,8 +578,367 @@ Deno.serve(async (req) => {
     const qrHint = normCode(body.qrHint || "");
     const uploadedBy = normText(body.uploadedBy || "Kasir");
     const shopCode = normText(body.shopCode || "");
+    const parseSource = normText(body.parseSource || (mode === "save_only" ? "pdf_text" : (mode === "extract_grid" ? "ai_grid" : "ai_single"))).slice(0, 32);
 
     const supabase = createClient(supabaseUrl, serviceRoleKey);
+
+    const callWithFallback = async (callOpts: {
+      imageBase64: string;
+      mimeType: string;
+      qrHint: string;
+      promptOverride?: string;
+      schemaOverride?: Record<string, unknown>;
+      timeoutMs?: number;
+    }): Promise<{ rawAi: Record<string, unknown>; model: string }> => {
+      let lastAiErr: unknown = null;
+      for (const candidateModel of geminiModels) {
+        try {
+          const rawAi = await callGeminiVision({
+            apiKey: geminiApiKey || "",
+            model: candidateModel,
+            imageBase64: callOpts.imageBase64,
+            mimeType: callOpts.mimeType,
+            qrHint: callOpts.qrHint,
+            promptOverride: callOpts.promptOverride,
+            schemaOverride: callOpts.schemaOverride,
+            timeoutMs: callOpts.timeoutMs,
+          });
+          console.log(`[upload-resi-batch] AI OK model=${candidateModel} mode=${mode}`);
+          return { rawAi, model: candidateModel };
+        } catch (aiErr) {
+          lastAiErr = aiErr;
+          const canFallback =
+            aiErr instanceof GeminiRateLimitError ||
+            aiErr instanceof GeminiTransientError;
+          if (!canFallback || candidateModel === geminiModels[geminiModels.length - 1]) {
+            throw aiErr;
+          }
+          console.warn(`[upload-resi-batch] Fallback dari ${candidateModel}:`, aiErr instanceof Error ? aiErr.message : String(aiErr));
+        }
+      }
+      throw lastAiErr || new Error("AI Vision gagal merespons.");
+    };
+
+    const persistOneResi = async (opts: {
+      parsed: ReturnType<typeof sanitizeParsed>;
+      fileName: string;
+      mimeType: string;
+      fileSize: number | null;
+      sha256: string;
+      qrHint: string;
+      checkSha: boolean;
+      parseSource: string;
+    }): Promise<{ statusCode: number; payload: Record<string, unknown> }> => {
+      const dupResi = await findExistingResi(supabase, {
+        sha256: opts.checkSha ? opts.sha256 : undefined,
+        platform: opts.parsed.platform,
+        noPesanan: opts.parsed.no_pesanan,
+        noResi: opts.parsed.no_resi,
+      });
+      if (dupResi) {
+        return {
+          statusCode: 200,
+          payload: {
+            ok: true,
+            status: dupResi.reason,
+            message: `Resi sudah ada di database (status: ${dupResi.existing.status}).`,
+            existing: dupResi.existing,
+            parsed: opts.parsed,
+            parse_source: opts.parseSource,
+          },
+        };
+      }
+
+      const partnerAccountId = await matchPartnerAccountId(supabase, opts.parsed.platform, opts.parsed.pengirim_nama);
+
+      if (dryRun) {
+        return {
+          statusCode: 200,
+          payload: {
+            ok: true,
+            status: "PREVIEW",
+            message: partnerAccountId
+              ? "Berhasil dibaca & cocok akun partner (belum disimpan ke Pending)."
+              : "Berhasil dibaca (belum disimpan ke Pending).",
+            partner_account_id: partnerAccountId,
+            parsed: opts.parsed,
+            parse_source: opts.parseSource,
+          },
+        };
+      }
+
+      const rawPayload = {
+        source: "kasir_batch_upload",
+        parse_source: opts.parseSource,
+        platform: opts.parsed.platform,
+        no_pesanan: opts.parsed.no_pesanan,
+        no_resi: opts.parsed.no_resi,
+        ekspedisi: opts.parsed.ekspedisi,
+        pengirim: opts.parsed.pengirim_nama,
+        sender_name: opts.parsed.pengirim_nama,
+        sender_phone: opts.parsed.pengirim_telp,
+        penerima: opts.parsed.penerima_nama,
+        buyer_name: opts.parsed.penerima_nama,
+        buyer_phone: opts.parsed.penerima_telp,
+        catatan: opts.parsed.catatan,
+        items: opts.parsed.items,
+        qr_hint: opts.qrHint || null,
+        uploaded_by: uploadedBy,
+        shop_code: shopCode || null,
+        uploaded_at: new Date().toISOString(),
+      };
+
+      const insertRow: Record<string, unknown> = {
+        platform: opts.parsed.platform,
+        no_pesanan: opts.parsed.no_pesanan,
+        no_resi: opts.parsed.no_resi,
+        partner_account_id: partnerAccountId,
+        transaksi_id: null,
+        status: PENDING_STATUS,
+        source_file: `upload_kasir:${opts.fileName}`,
+        raw_payload: rawPayload,
+        storage_mime_type: opts.mimeType,
+        storage_file_name: opts.fileName,
+        storage_file_size: opts.fileSize,
+        storage_sha256: opts.sha256 || null,
+      };
+
+      const { data: inserted, error: insertErr } = await supabase
+        .from("resi_import_log")
+        .insert(insertRow)
+        .select("id, platform, no_pesanan, no_resi, partner_account_id, status, created_at")
+        .single();
+
+      if (insertErr) {
+        if (insertErr.code === "23505") {
+          return {
+            statusCode: 200,
+            payload: {
+              ok: true,
+              status: "DUPLICATE_RESI",
+              message: "Resi / No. Pesanan sudah ada di database.",
+              parsed: opts.parsed,
+              parse_source: opts.parseSource,
+            },
+          };
+        }
+        return {
+          statusCode: 500,
+          payload: {
+            ok: false,
+            error: `Gagal menyimpan ke resi_import_log: ${insertErr.message}`,
+            details: insertErr.details || null,
+            hint: insertErr.hint || null,
+            parsed: opts.parsed,
+            parse_source: opts.parseSource,
+          },
+        };
+      }
+
+      let insertedItemsCount = 0;
+      let matchedAliasCount = 0;
+      if (opts.parsed.items.length > 0 && inserted?.id != null) {
+        const built = await buildResiItemRows(
+          supabase,
+          Number(inserted.id),
+          opts.parsed.platform,
+          partnerAccountId,
+          opts.parsed.items,
+        );
+        if (built.rows.length > 0) {
+          const { error: itemErr } = await supabase
+            .from("resi_import_items")
+            .insert(built.rows);
+          if (itemErr) {
+            await supabase.from("resi_import_log").delete().eq("id", inserted.id);
+            return {
+              statusCode: 500,
+              payload: {
+                ok: false,
+                error: `Gagal menyimpan daftar produk ke resi_import_items: ${itemErr.message}`,
+                details: itemErr.details || null,
+                parsed: opts.parsed,
+                parse_source: opts.parseSource,
+              },
+            };
+          }
+          insertedItemsCount = built.rows.length;
+          matchedAliasCount = built.matchedAliasCount;
+        }
+      }
+
+      const msgParts = [`${insertedItemsCount} produk`];
+      if (matchedAliasCount > 0) msgParts.push(`${matchedAliasCount} cocok alias`);
+      if (partnerAccountId === null && opts.parsed.pengirim_nama) msgParts.push("partner belum terdaftar");
+
+      return {
+        statusCode: 200,
+        payload: {
+          ok: true,
+          status: "INSERTED",
+          message: insertedItemsCount > 0
+            ? `Masuk daftar Pending (${msgParts.join(", ")}).`
+            : "Masuk daftar Pending (0 produk terbaca — cek manual).",
+          record: inserted,
+          partner_account_id: partnerAccountId,
+          inserted_items_count: insertedItemsCount,
+          matched_alias_count: matchedAliasCount,
+          parsed: opts.parsed,
+          parse_source: opts.parseSource,
+        },
+      };
+    };
+
+    // MODE GRID 2x2 (maksimal 4 resi dalam 1 request AI Vision)
+    if (mode === "extract_grid") {
+      const imageBase64 = String(body.imageBase64 || "").replace(/^data:[^;]+;base64,/, "").trim();
+      if (!imageBase64) return jsonRes({ ok: false, error: "imageBase64 grid wajib diisi." }, 400);
+      if (imageBase64.length > 8_500_000) {
+        return jsonRes({ ok: false, error: "Ukuran gambar grid terlalu besar (> ~6 MB)." }, 400);
+      }
+      if (!geminiApiKey) {
+        return jsonRes({ ok: false, error: "Secret GEMINI_API_KEY belum diset di Supabase Edge Functions." }, 500);
+      }
+      const rawSlots = Array.isArray(body.slots) ? body.slots.slice(0, 4) : [];
+      if (!rawSlots.length) {
+        return jsonRes({ ok: false, error: "Daftar slots grid kosong." }, 400);
+      }
+
+      const normSlots = rawSlots.map((s, idx) => {
+        const obj = (s && typeof s === "object" ? s : {}) as Record<string, unknown>;
+        return {
+          slot: Math.max(1, Math.min(4, Math.round(Number(obj.slot || idx + 1)))),
+          fileName: normText(obj.fileName || `grid-slot-${idx + 1}.jpg`).slice(0, 180),
+          fileSize: Number.isFinite(Number(obj.fileSize)) ? Math.round(Number(obj.fileSize)) : null,
+          sha256: String(obj.sha256 || "").trim().toLowerCase(),
+          qrHint: normCode(obj.qrHint || ""),
+        };
+      });
+
+      const dupMap = new Map<number, { reason: string; existing: Record<string, unknown> }>();
+      for (const s of normSlots) {
+        if (s.sha256) {
+          const dupFile = await findExistingResi(supabase, { sha256: s.sha256 });
+          if (dupFile) dupMap.set(s.slot, dupFile);
+        }
+      }
+
+      const activeSlots = normSlots.filter((s) => !dupMap.has(s.slot));
+      if (!activeSlots.length) {
+        const dupResults = normSlots.map((s) => {
+          const d = dupMap.get(s.slot)!;
+          return {
+            slot: s.slot,
+            ok: true,
+            status: d.reason,
+            message: `Foto/halaman yang sama sudah ada (${d.existing.no_resi || d.existing.no_pesanan}, status: ${d.existing.status}).`,
+            existing: d.existing,
+            parse_source: "ai_grid",
+          };
+        });
+        return jsonRes({ ok: true, mode: "extract_grid", skipped_ai: true, results: dupResults });
+      }
+
+      const slotHints = normSlots.map((s) => {
+        if (dupMap.has(s.slot)) return `- [SLOT ${s.slot}]: abaikan (file duplikat).`;
+        return s.qrHint
+          ? `- [SLOT ${s.slot}]: hint QR/Barcode = "${s.qrHint}" (cocokkan HANYA untuk kotak berlabel [SLOT ${s.slot}]).`
+          : `- [SLOT ${s.slot}]: tidak ada hint QR/Barcode; baca seluruh teks dari kotak berlabel [SLOT ${s.slot}].`;
+      });
+
+      const gridPrompt = [
+        "Anda adalah pembaca label resi pengiriman e-commerce Indonesia (Shopee/SPX, TikTok Shop, Tokopedia, Lazada, J&T, JNE, SiCepat, AnterAja, ID Express).",
+        "Gambar ini berisi BEBERAPA label resi berbeda yang disusun dalam kotak terpisah dengan label header [SLOT 1], [SLOT 2], dst.",
+        "Ekstrak MASING-MASING label ke array JSON `results` sesuai schema. JANGAN mencampur data antar slot!",
+        "Daftar slot & hint QR:",
+        ...slotHints,
+        "Aturan per slot:",
+        "1. slot: integer nomor kotak sesuai label [SLOT X] pada gambar.",
+        "2. platform: pilih SHOPEE, TIKTOK, TOKOPEDIA, LAZADA, atau OTHER.",
+        "3. no_pesanan: nomor pesanan marketplace tanpa spasi. Kosongkan jika tidak tertulis.",
+        "4. no_resi: nomor resi/tracking/AWB tanpa spasi.",
+        "5. pengirim_nama: nama pengirim / nama toko pengirim.",
+        "6. items: baca SEMUA baris daftar produk pada kotak slot itu saja, isi variasi & sku jika ada, qty integer >= 1.",
+        "7. Jika sebuah kotak tidak terbaca atau kosong, jangan mengarang.",
+      ].join("\n");
+
+      const aiRes = await callWithFallback({
+        imageBase64,
+        mimeType,
+        qrHint: "",
+        promptOverride: gridPrompt,
+        schemaOverride: GRID_RESI_SCHEMA,
+        timeoutMs: 35_000,
+      });
+
+      const aiArr = Array.isArray(aiRes.rawAi?.results) ? aiRes.rawAi.results : [];
+      const validSet = new Set(activeSlots.map((s) => s.slot));
+      const slotMap = new Map<number, Record<string, unknown>>();
+      for (const entry of aiArr) {
+        if (entry && typeof entry === "object") {
+          const rec = entry as Record<string, unknown>;
+          const sl = Math.round(Number(rec.slot || 0));
+          if (validSet.has(sl) && !slotMap.has(sl)) slotMap.set(sl, rec);
+        }
+      }
+
+      const results: Array<Record<string, unknown>> = [];
+      for (const s of normSlots) {
+        if (dupMap.has(s.slot)) {
+          const d = dupMap.get(s.slot)!;
+          results.push({
+            slot: s.slot,
+            ok: true,
+            status: d.reason,
+            message: `Foto/halaman yang sama sudah ada (${d.existing.no_resi || d.existing.no_pesanan}, status: ${d.existing.status}).`,
+            existing: d.existing,
+            parse_source: "ai_grid",
+          });
+          continue;
+        }
+        const rawSlot = slotMap.get(s.slot);
+        if (!rawSlot) {
+          results.push({
+            slot: s.slot,
+            ok: false,
+            status: "MISSING_SLOT",
+            message: "Slot tidak ditemukan pada respons grid — akan dicoba ulang 1x1.",
+          });
+          continue;
+        }
+        const rawNoResi = normCode(rawSlot.no_resi);
+        const rawNoPesanan = normCode(rawSlot.no_pesanan);
+        const rawItemsLen = Array.isArray(rawSlot.items) ? rawSlot.items.length : 0;
+        if (!rawNoResi && !rawNoPesanan && !s.qrHint && rawItemsLen === 0) {
+          results.push({
+            slot: s.slot,
+            ok: false,
+            status: "MISSING_SLOT",
+            message: "Data slot kosong pada respons grid — akan dicoba ulang 1x1.",
+          });
+          continue;
+        }
+        const slotParsed = sanitizeParsed(rawSlot, s.qrHint, s.sha256);
+        const saved = await persistOneResi({
+          parsed: slotParsed,
+          fileName: s.fileName,
+          mimeType: "image/jpeg",
+          fileSize: s.fileSize,
+          sha256: s.sha256,
+          qrHint: s.qrHint,
+          checkSha: false,
+          parseSource: "ai_grid",
+        });
+        results.push({ slot: s.slot, ...saved.payload });
+      }
+
+      return jsonRes({
+        ok: true,
+        mode: "extract_grid",
+        model: aiRes.model,
+        results,
+      });
+    }
 
     let parsed: ReturnType<typeof sanitizeParsed>;
 
@@ -581,7 +962,6 @@ Deno.serve(async (req) => {
         );
       }
 
-      // Cek duplikat file sebelum memanggil AI Vision agar hemat kuota
       if (sha256) {
         const dupFile = await findExistingResi(supabase, { sha256 });
         if (dupFile) {
@@ -594,177 +974,21 @@ Deno.serve(async (req) => {
         }
       }
 
-      let rawAi: Record<string, unknown> | null = null;
-      let lastAiErr: unknown = null;
-      for (const candidateModel of geminiModels) {
-        try {
-          rawAi = await callGeminiVision({
-            apiKey: geminiApiKey,
-            model: candidateModel,
-            imageBase64,
-            mimeType,
-            qrHint,
-          });
-          console.log(`[upload-resi-batch] AI OK model=${candidateModel}`);
-          lastAiErr = null;
-          break;
-        } catch (aiErr) {
-          lastAiErr = aiErr;
-          const canFallback =
-            aiErr instanceof GeminiRateLimitError ||
-            aiErr instanceof GeminiTransientError;
-          if (!canFallback || candidateModel === geminiModels[geminiModels.length - 1]) {
-            throw aiErr;
-          }
-          console.warn(`[upload-resi-batch] Fallback dari ${candidateModel}:`, aiErr instanceof Error ? aiErr.message : String(aiErr));
-        }
-      }
-      if (!rawAi) throw lastAiErr || new Error("AI Vision gagal merespons.");
-      parsed = sanitizeParsed(rawAi, qrHint, sha256);
+      const aiRes = await callWithFallback({ imageBase64, mimeType, qrHint, timeoutMs: 25_000 });
+      parsed = sanitizeParsed(aiRes.rawAi, qrHint, sha256);
     }
 
-    // Cek duplikat sha256 / no_resi / (platform + no_pesanan)
-    const dupResi = await findExistingResi(supabase, {
-      sha256: mode === "save_only" ? sha256 : undefined,
-      platform: parsed.platform,
-      noPesanan: parsed.no_pesanan,
-      noResi: parsed.no_resi,
-    });
-    if (dupResi) {
-      return jsonRes({
-        ok: true,
-        status: dupResi.reason,
-        message: `Resi sudah ada di database (status: ${dupResi.existing.status}).`,
-        existing: dupResi.existing,
-        parsed,
-      });
-    }
-
-    const partnerAccountId = await matchPartnerAccountId(supabase, parsed.platform, parsed.pengirim_nama);
-
-    if (dryRun) {
-      return jsonRes({
-        ok: true,
-        status: "PREVIEW",
-        message: partnerAccountId
-          ? "Berhasil dibaca & cocok akun partner (belum disimpan ke Pending)."
-          : "Berhasil dibaca (belum disimpan ke Pending).",
-        partner_account_id: partnerAccountId,
-        parsed,
-      });
-    }
-
-    const rawPayload = {
-      source: "kasir_batch_upload",
-      platform: parsed.platform,
-      no_pesanan: parsed.no_pesanan,
-      no_resi: parsed.no_resi,
-      ekspedisi: parsed.ekspedisi,
-      pengirim: parsed.pengirim_nama,
-      sender_name: parsed.pengirim_nama,
-      sender_phone: parsed.pengirim_telp,
-      penerima: parsed.penerima_nama,
-      buyer_name: parsed.penerima_nama,
-      buyer_phone: parsed.penerima_telp,
-      catatan: parsed.catatan,
-      items: parsed.items,
-      qr_hint: qrHint || null,
-      uploaded_by: uploadedBy,
-      shop_code: shopCode || null,
-      uploaded_at: new Date().toISOString(),
-    };
-
-    const insertRow: Record<string, unknown> = {
-      platform: parsed.platform,
-      no_pesanan: parsed.no_pesanan,
-      no_resi: parsed.no_resi,
-      partner_account_id: partnerAccountId,
-      transaksi_id: null,
-      status: PENDING_STATUS,
-      source_file: `upload_kasir:${fileName}`,
-      raw_payload: rawPayload,
-      storage_mime_type: mimeType,
-      storage_file_name: fileName,
-      storage_file_size: fileSize,
-      storage_sha256: sha256 || null,
-    };
-
-    const { data: inserted, error: insertErr } = await supabase
-      .from("resi_import_log")
-      .insert(insertRow)
-      .select("id, platform, no_pesanan, no_resi, partner_account_id, status, created_at")
-      .single();
-
-    if (insertErr) {
-      if (insertErr.code === "23505") {
-        return jsonRes({
-          ok: true,
-          status: "DUPLICATE_RESI",
-          message: "Resi / No. Pesanan sudah ada di database.",
-          parsed,
-        });
-      }
-      return jsonRes(
-        {
-          ok: false,
-          error: `Gagal menyimpan ke resi_import_log: ${insertErr.message}`,
-          details: insertErr.details || null,
-          hint: insertErr.hint || null,
-          parsed,
-        },
-        500,
-      );
-    }
-
-    // Simpan seluruh daftar produk ke tabel public.resi_import_items (+ cek alias)
-    let insertedItemsCount = 0;
-    let matchedAliasCount = 0;
-    if (parsed.items.length > 0 && inserted?.id != null) {
-      const built = await buildResiItemRows(
-        supabase,
-        Number(inserted.id),
-        parsed.platform,
-        partnerAccountId,
-        parsed.items,
-      );
-      if (built.rows.length > 0) {
-        const { error: itemErr } = await supabase
-          .from("resi_import_items")
-          .insert(built.rows);
-        if (itemErr) {
-          // Rollback header agar tidak meninggalkan pending kosong
-          await supabase.from("resi_import_log").delete().eq("id", inserted.id);
-          return jsonRes(
-            {
-              ok: false,
-              error: `Gagal menyimpan daftar produk ke resi_import_items: ${itemErr.message}`,
-              details: itemErr.details || null,
-              parsed,
-            },
-            500,
-          );
-        }
-        insertedItemsCount = built.rows.length;
-        matchedAliasCount = built.matchedAliasCount;
-      }
-    }
-
-    const msgParts = [`${insertedItemsCount} produk`];
-    if (matchedAliasCount > 0) msgParts.push(`${matchedAliasCount} cocok alias`);
-    if (partnerAccountId === null && parsed.pengirim_nama) msgParts.push("partner belum terdaftar");
-
-    return jsonRes({
-      ok: true,
-      status: "INSERTED",
-      message: insertedItemsCount > 0
-        ? `Masuk daftar Pending (${msgParts.join(", ")}).`
-        : "Masuk daftar Pending (0 produk terbaca — cek manual).",
-      record: inserted,
-      partner_account_id: partnerAccountId,
-      inserted_items_count: insertedItemsCount,
-      matched_alias_count: matchedAliasCount,
+    const saved = await persistOneResi({
       parsed,
+      fileName,
+      mimeType,
+      fileSize,
+      sha256,
+      qrHint,
+      checkSha: mode === "save_only",
+      parseSource,
     });
+    return jsonRes(saved.payload, saved.statusCode);
   } catch (err) {
     if (err instanceof GeminiRateLimitError) {
       const mTag = err.model ? ` [model: ${err.model}]` : "";

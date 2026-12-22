@@ -199,7 +199,7 @@ Deno.serve(async (req: Request) => {
   const activeTab = typeof ctx.active_tab === "string" ? ctx.active_tab.trim().slice(0, 40) : "";
   const modePintas = Boolean(ctx.mode_pintas);
 
-  const apiKey = (Deno.env.get("GEMINI_API_KEY") || "").trim();
+  const apiKey = (Deno.env.get("GEMINI_AI_HELP_API_KEY") || Deno.env.get("GEMINI_API_KEY") || "").trim();
   if (!apiKey) {
     return jsonResponse(
       { ok: false, error: "Secret GEMINI_API_KEY belum diatur di Supabase Edge Functions." },
@@ -208,7 +208,7 @@ Deno.serve(async (req: Request) => {
     );
   }
   // Ubah lewat Supabase Secret GEMINI_MODEL bila ingin menyamakan dengan upload-resi-batch
-  const rawGeminiModel = (Deno.env.get("GEMINI_MODEL") || "gemini-3.5-flash-lite").trim();
+  const rawGeminiModel = (Deno.env.get("GEMINI_AI_HELP_MODEL") || Deno.env.get("GEMINI_MODEL") || "gemini-3.5-flash-lite").trim();
   const model = rawGeminiModel.replace(/^models\//i, "") || "gemini-3.5-flash-lite";
 
   const contextNote = [
