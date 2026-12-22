@@ -744,32 +744,57 @@
         }
 
         lastErrInfo = await _ubExtractInvokePayload(res.error);
+        item.errorCode = '';
+        const errMsg = String(lastErrInfo.message || '');
         const isRateLimit = (
           lastErrInfo.code === 'RATE_LIMIT' ||
           lastErrInfo.status === 429 ||
-          /exceeded your current quota|rate.?limit/i.test(lastErrInfo.message)
+          /exceeded your current quota|rate.?limit/i.test(errMsg)
         );
         const isDaily = (
           lastErrInfo.code === 'DAILY_QUOTA' ||
-          /per\s*day|daily|limit:\s*0\b/i.test(lastErrInfo.message)
+          /per\s*day|daily|limit:\s*0\b/i.test(errMsg)
+        );
+        const isConfigOrDbErr = /resi_import_log|resi_import_items|GEMINI_API_KEY|SUPABASE_URL|Body JSON|imageBase64|belum diset|tidak valid|\b404\b|not found/i.test(errMsg);
+        const isTransient = !isConfigOrDbErr && (
+          lastErrInfo.code === 'TRANSIENT' ||
+          lastErrInfo.code === 'TIMEOUT' ||
+          [408, 502, 503, 504].includes(Number(lastErrInfo.status)) ||
+          /failed to fetch|fetch failed|network|timeout|timed.?out|aborted|overload|unavailable|high demand|try again|bad gateway|gateway|relay/i.test(errMsg)
         );
 
         if (isAiCall && isRateLimit && !isDaily && attempt < maxAttempts) {
           const waitSec = Math.min(65, Math.max(6, (lastErrInfo.retryAfterSec || 15) + 2));
           for (let s = waitSec; s > 0; s--) {
-            item.message = 'Limit 15/menit tercapai, tunggu ' + s + ' dtk lalu lanjut otomatis...';
-            _ubRender();
+            item.message = 'Limit per menit tercapai, tunggu ' + s + ' dtk lalu lanjut otomatis...';
+            if (s === waitSec || s <= 3 || s % 5 === 0) _ubRender();
             await _ubSleep(1000);
           }
           _ubState.lastAiCallAt = 0;
           continue;
         }
+        if (isAiCall && isTransient && !isDaily && attempt < maxAttempts) {
+          const waitSec = 4 * attempt;
+          for (let s = waitSec; s > 0; s--) {
+            item.message = 'Koneksi/server sibuk sementara, coba ulang ' + (attempt + 1) + ' dalam ' + s + ' dtk...';
+            if (s === waitSec || s <= 2 || s % 4 === 0) _ubRender();
+            await _ubSleep(1000);
+          }
+          _ubState.lastAiCallAt = 0;
+          continue;
+        }
+        if (isAiCall && isDaily) {
+          item.errorCode = 'DAILY_QUOTA';
+        }
         break;
       }
 
       if (lastErrInfo) {
+        if (isAiCall) _ubState.lastAiCallAt = Date.now();
         item.status = 'ERROR';
-        item.message = lastErrInfo.message;
+        item.message = item.errorCode === 'DAILY_QUOTA'
+          ? 'Kuota harian AI Vision habis (' + lastErrInfo.message + '). Cek GEMINI_MODEL / GEMINI_FALLBACK_MODELS atau tunggu reset kuota.'
+          : lastErrInfo.message;
         return;
       }
 
@@ -780,6 +805,8 @@
         return;
       }
 
+      if (isAiCall) _ubState.lastAiCallAt = Date.now();
+      item.errorCode = '';
       item.parsed = data.parsed || item.parsed || null;
       item.existing = data.existing || null;
       item.record = data.record || null;
@@ -832,8 +859,10 @@
     updateProgress();
     _ubRender();
 
+    let quotaExhausted = false;
+
     const worker = async () => {
-      while (cursor < targets.length) {
+      while (cursor < targets.length && !quotaExhausted) {
         const idx = cursor++;
         const item = targets[idx];
         await _ubProcessSingle(item, mode);
@@ -841,9 +870,13 @@
         if (item.status === 'INSERTED') insertedCount += 1;
         else if (item.status === 'PREVIEW') previewCount += 1;
         else if (item.status === 'DUPLICATE') dupCount += 1;
-        else if (item.status === 'ERROR') errCount += 1;
+        else if (item.status === 'ERROR') {
+          errCount += 1;
+          if (item.errorCode === 'DAILY_QUOTA') quotaExhausted = true;
+        }
         updateProgress();
         _ubRender();
+        if (quotaExhausted) break;
       }
     };
 
@@ -854,7 +887,12 @@
     await Promise.all(workers);
 
     _ubState.running = false;
-    if (progLbl) progLbl.textContent = 'Selesai: ' + done + ' / ' + total + ' item.';
+    const remainingCount = Math.max(0, total - done);
+    if (progLbl) {
+      progLbl.textContent = quotaExhausted
+        ? 'Dijeda (kuota harian AI habis): ' + done + ' / ' + total + ' item (' + remainingCount + ' masih Antre).'
+        : 'Selesai: ' + done + ' / ' + total + ' item.';
+    }
     _ubRender();
 
     if (insertedCount > 0 && typeof window.refreshResiPendingList === 'function') {
@@ -866,8 +904,13 @@
     if (previewCount) parts.push(previewCount + ' preview');
     if (dupCount) parts.push(dupCount + ' duplikat');
     if (errCount) parts.push(errCount + ' gagal');
+    if (quotaExhausted && remainingCount > 0) parts.push(remainingCount + ' tetap Antre');
     if (parts.length) {
-      _ubToast(errCount ? 'warning' : 'success', 'Batch selesai: ' + parts.join(', ') + '.', 4500);
+      _ubToast(
+        (errCount || quotaExhausted) ? 'warning' : 'success',
+        (quotaExhausted ? 'Batch dijeda (kuota harian AI habis): ' : 'Batch selesai: ') + parts.join(', ') + '.',
+        quotaExhausted ? 7000 : 4500
+      );
     }
   }
 

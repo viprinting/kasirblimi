@@ -44,11 +44,24 @@ const RESI_SCHEMA = {
 class GeminiRateLimitError extends Error {
   retryAfterSec: number;
   isDailyQuota: boolean;
-  constructor(message: string, retryAfterSec = 15, isDailyQuota = false) {
+  model: string;
+  constructor(message: string, retryAfterSec = 15, isDailyQuota = false, model = "") {
     super(message);
     this.name = "GeminiRateLimitError";
     this.retryAfterSec = retryAfterSec;
     this.isDailyQuota = isDailyQuota;
+    this.model = model;
+  }
+}
+
+class GeminiTransientError extends Error {
+  status: number;
+  model: string;
+  constructor(message: string, status = 503, model = "") {
+    super(message);
+    this.name = "GeminiTransientError";
+    this.status = status;
+    this.model = model;
   }
 }
 
@@ -192,33 +205,47 @@ async function callGeminiVision(params: {
   ].join("\n");
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent`;
-  const resp = await fetch(url, {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "x-goog-api-key": params.apiKey,
-    },
-    body: JSON.stringify({
-      contents: [
-        {
-          parts: [
-            { text: prompt },
-            {
-              inline_data: {
-                mime_type: params.mimeType,
-                data: params.imageBase64,
-              },
-            },
-          ],
-        },
-      ],
-      generationConfig: {
-        temperature: 0,
-        responseMimeType: "application/json",
-        responseSchema: RESI_SCHEMA,
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 25_000);
+  let resp: Response;
+  try {
+    resp = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": params.apiKey,
       },
-    }),
-  });
+      signal: controller.signal,
+      body: JSON.stringify({
+        contents: [
+          {
+            parts: [
+              { text: prompt },
+              {
+                inline_data: {
+                  mime_type: params.mimeType,
+                  data: params.imageBase64,
+                },
+              },
+            ],
+          },
+        ],
+        generationConfig: {
+          temperature: 0,
+          responseMimeType: "application/json",
+          responseSchema: RESI_SCHEMA,
+        },
+      }),
+    });
+  } catch (fetchErr) {
+    const isAbort = fetchErr instanceof Error && fetchErr.name === "AbortError";
+    if (isAbort) {
+      throw new GeminiTransientError(`Timeout AI Vision (>25 dtk) pada model ${params.model}`, 504, params.model);
+    }
+    throw new GeminiTransientError(fetchErr instanceof Error ? fetchErr.message : String(fetchErr), 503, params.model);
+  } finally {
+    clearTimeout(timeoutId);
+  }
 
   const payload = await resp.json().catch(() => null);
   if (!resp.ok) {
@@ -226,9 +253,12 @@ async function callGeminiVision(params: {
     if (resp.status === 429) {
       const retrySec = parseRetryAfterSec(resp, msg, payload);
       const isDaily = /per\s*day|daily|limit:\s*0\b/i.test(msg);
-      throw new GeminiRateLimitError(msg, retrySec, isDaily);
+      throw new GeminiRateLimitError(msg, retrySec, isDaily, params.model);
     }
-    throw new Error(msg);
+    if ([408, 500, 502, 503, 504].includes(resp.status)) {
+      throw new GeminiTransientError(msg, resp.status, params.model);
+    }
+    throw new Error(`${msg} [model: ${params.model}]`);
   }
 
   const text =
@@ -502,6 +532,11 @@ Deno.serve(async (req) => {
     const geminiApiKey = Deno.env.get("GEMINI_API_KEY");
     const rawGeminiModel = (Deno.env.get("GEMINI_MODEL") || "gemini-3.5-flash-lite").trim();
     const geminiModel = rawGeminiModel.replace(/^models\//i, "") || "gemini-3.5-flash-lite";
+    const fallbackModels = (Deno.env.get("GEMINI_FALLBACK_MODELS") || "")
+      .split(",")
+      .map((m) => m.trim().replace(/^models\//i, ""))
+      .filter((m) => m && m !== geminiModel);
+    const geminiModels = [geminiModel, ...Array.from(new Set(fallbackModels))];
 
     if (!supabaseUrl || !serviceRoleKey) {
       return jsonRes({ ok: false, error: "SUPABASE_URL / SUPABASE_SERVICE_ROLE_KEY belum tersedia." }, 500);
@@ -559,13 +594,32 @@ Deno.serve(async (req) => {
         }
       }
 
-      const rawAi = await callGeminiVision({
-        apiKey: geminiApiKey,
-        model: geminiModel,
-        imageBase64,
-        mimeType,
-        qrHint,
-      });
+      let rawAi: Record<string, unknown> | null = null;
+      let lastAiErr: unknown = null;
+      for (const candidateModel of geminiModels) {
+        try {
+          rawAi = await callGeminiVision({
+            apiKey: geminiApiKey,
+            model: candidateModel,
+            imageBase64,
+            mimeType,
+            qrHint,
+          });
+          console.log(`[upload-resi-batch] AI OK model=${candidateModel}`);
+          lastAiErr = null;
+          break;
+        } catch (aiErr) {
+          lastAiErr = aiErr;
+          const canFallback =
+            aiErr instanceof GeminiRateLimitError ||
+            aiErr instanceof GeminiTransientError;
+          if (!canFallback || candidateModel === geminiModels[geminiModels.length - 1]) {
+            throw aiErr;
+          }
+          console.warn(`[upload-resi-batch] Fallback dari ${candidateModel}:`, aiErr instanceof Error ? aiErr.message : String(aiErr));
+        }
+      }
+      if (!rawAi) throw lastAiErr || new Error("AI Vision gagal merespons.");
       parsed = sanitizeParsed(rawAi, qrHint, sha256);
     }
 
@@ -713,14 +767,28 @@ Deno.serve(async (req) => {
     });
   } catch (err) {
     if (err instanceof GeminiRateLimitError) {
+      const mTag = err.model ? ` [model: ${err.model}]` : "";
       return jsonRes(
         {
           ok: false,
           code: err.isDailyQuota ? "DAILY_QUOTA" : "RATE_LIMIT",
+          model: err.model || "",
           retry_after_sec: err.retryAfterSec,
-          error: err.message,
+          error: `${err.message}${mTag}`,
         },
         429,
+      );
+    }
+    if (err instanceof GeminiTransientError) {
+      const mTag = err.model ? ` [model: ${err.model}]` : "";
+      return jsonRes(
+        {
+          ok: false,
+          code: err.status === 504 ? "TIMEOUT" : "TRANSIENT",
+          model: err.model || "",
+          error: `${err.message}${mTag}`,
+        },
+        err.status || 503,
       );
     }
     const msg = err instanceof Error ? err.message : String(err);
