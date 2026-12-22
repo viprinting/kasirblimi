@@ -319,6 +319,82 @@
       .ai-help-dot:nth-child(2) { animation-delay: 0.15s; }
       .ai-help-dot:nth-child(3) { animation-delay: 0.3s; }
       @keyframes aiHelpBounce { 0%, 80%, 100% { transform: scale(0.5); opacity: 0.4; } 40% { transform: scale(1); opacity: 1; } }
+      #ai-help-fab {
+        box-sizing: border-box;
+        height: 44px;
+        min-width: 44px;
+        padding: 0 8.5px;
+        gap: 0;
+        background: rgba(79, 70, 229, 0.14);
+        border: 1.5px solid rgba(67, 56, 202, 0.45);
+        color: #4338ca;
+        backdrop-filter: blur(6px);
+        -webkit-backdrop-filter: blur(6px);
+        box-shadow: 0 4px 14px rgba(67, 56, 202, 0.16);
+        opacity: 0.78;
+        transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, padding 0.2s ease, gap 0.2s ease, opacity 0.2s ease, box-shadow 0.2s ease, transform 0.12s ease;
+      }
+      #ai-help-fab .ai-help-fab-icon {
+        width: 24px;
+        height: 24px;
+        flex-shrink: 0;
+        filter: drop-shadow(0 1px 1px rgba(255, 255, 255, 0.65));
+      }
+      #ai-help-fab .ai-help-fab-label {
+        display: inline-block;
+        max-width: 0;
+        opacity: 0;
+        overflow: hidden;
+        white-space: nowrap;
+        font-size: 12px;
+        font-weight: 700;
+        line-height: 1;
+        transform: translateX(4px);
+        transition: max-width 0.22s ease, opacity 0.18s ease, transform 0.2s ease;
+      }
+      @media (hover: hover) {
+        #ai-help-fab:hover {
+          background: #4f46e5;
+          border-color: #4338ca;
+          color: #ffffff;
+          opacity: 1;
+          padding: 0 16px 0 11px;
+          gap: 7px;
+          box-shadow: 0 10px 24px rgba(67, 56, 202, 0.34);
+        }
+        #ai-help-fab:hover .ai-help-fab-icon {
+          filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.22));
+        }
+        #ai-help-fab:hover .ai-help-fab-label {
+          max-width: 110px;
+          opacity: 1;
+          transform: translateX(0);
+        }
+      }
+      #ai-help-fab:focus-visible {
+        background: #4f46e5;
+        border-color: #4338ca;
+        color: #ffffff;
+        opacity: 1;
+        padding: 0 16px 0 11px;
+        gap: 7px;
+        box-shadow: 0 10px 24px rgba(67, 56, 202, 0.34);
+        outline: none;
+      }
+      #ai-help-fab:focus-visible .ai-help-fab-icon {
+        filter: drop-shadow(0 1px 2px rgba(15, 23, 42, 0.22));
+      }
+      #ai-help-fab:focus-visible .ai-help-fab-label {
+        max-width: 110px;
+        opacity: 1;
+        transform: translateX(0);
+      }
+      #ai-help-fab:active {
+        transform: scale(0.95);
+      }
+      #ai-help-fab.hidden {
+        display: none !important;
+      }
     `;
     document.head.appendChild(style);
   }
@@ -330,14 +406,18 @@
     const fab = document.createElement('button');
     fab.type = 'button';
     fab.id = 'ai-help-fab';
-    fab.setAttribute('aria-label', 'Buka Bantuan Kasir AI');
-    fab.className = 'fixed bottom-20 right-4 lg:bottom-6 lg:right-6 z-[990] inline-flex items-center gap-2 px-3.5 py-2.5 rounded-full bg-indigo-600 hover:bg-indigo-700 active:scale-95 text-white shadow-lg shadow-indigo-900/20 text-xs font-bold transition';
+    fab.setAttribute('aria-label', 'Bantuan Ai');
+    fab.className = 'fixed bottom-20 right-4 lg:bottom-5 lg:right-5 z-[990] inline-flex items-center justify-center rounded-full cursor-pointer select-none';
     fab.innerHTML =
-      '<svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">' +
-      '<path d="M12 3l1.9 5.8L20 10.7l-6.1 1.9L12 18.4l-1.9-5.8L4 10.7l6.1-1.9L12 3z"/>' +
+      '<svg class="ai-help-fab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<path d="M11 3.5l2.1 5.9 5.9 2.1-5.9 2.1-2.1 5.9-2.1-5.9-5.9-2.1 5.9-2.1L11 3.5z" fill="currentColor" fill-opacity="0.28"/>' +
+      '<path d="M19 3.5v3.6M17.2 5.3h3.6" stroke-width="2.1"/>' +
       '</svg>' +
-      '<span>Bantuan AI</span>';
-    fab.addEventListener('click', () => window.toggleAiHelp());
+      '<span class="ai-help-fab-label">Bantuan Ai</span>';
+    fab.addEventListener('click', () => {
+      fab.blur();
+      window.toggleAiHelp();
+    });
 
     const backdrop = document.createElement('div');
     backdrop.id = 'ai-help-backdrop';

@@ -996,7 +996,7 @@
     if (!document.getElementById('rs-receiver-queue-pill')) {
       const pill = document.createElement('div');
       pill.id = 'rs-receiver-queue-pill';
-      pill.className = 'hidden fixed bottom-20 md:bottom-5 right-3 md:right-5 z-[990] max-w-xs bg-slate-900 text-white rounded-2xl shadow-2xl border border-slate-700 p-3 space-y-2';
+      pill.className = 'hidden fixed bottom-36 right-3 lg:bottom-20 lg:right-5 z-[991] max-w-xs bg-slate-900 text-white rounded-2xl shadow-2xl border border-slate-700 p-3 space-y-2';
       document.body.appendChild(pill);
     }
 
