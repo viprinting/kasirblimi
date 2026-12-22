@@ -473,11 +473,21 @@ async function refreshResiPendingList(options = {}) {
       if (exp <= nowTs) _resiState.recentlyConfirmedIds.delete(k);
     }
 
+    /* RESI_PENDING_CANCEL_DEFER_V1 */
+    const _todayWita = _getTodayWitaYmd();
     const rawItems = Array.isArray(data?.items) ? data.items : [];
-    const staleCount = rawItems.filter((r) => _resiState.recentlyConfirmedIds.has(String(r.id))).length;
-    const items = rawItems.filter((r) => !_resiState.recentlyConfirmedIds.has(String(r.id)));
+    const _isHiddenPending = (r) => {
+      const idStr = String(r?.id ?? '');
+      if (_resiState.recentlyConfirmedIds.has(idStr)) return true;
+      if (String(r?.status || '').toUpperCase() === 'CANCELLED') return true;
+      const pu = _getResiPostponeUntilLocal(r);
+      if (pu && pu > _todayWita) return true;
+      return false;
+    };
+    const hiddenCount = rawItems.filter(_isHiddenPending).length;
+    const items = rawItems.filter((r) => !_isHiddenPending(r));
     const rawTotal = Number(data?.total_pending ?? rawItems.length);
-    const total = Math.max(0, rawTotal - staleCount);
+    const total = Math.max(0, rawTotal - hiddenCount);
 
     _resiState.pendingRows = items;
     _updateResiPendingBadges(total);
@@ -542,26 +552,127 @@ function renderPendingResiListRows(searchText = '') {
     const lookupKey = r.no_resi || r.no_pesanan || '';
 
     return [
-      '<button type="button" onclick="closePendingResiListModal(); lookupAndPromptResi(\'' + _resiAttr(lookupKey) + '\')" class="w-full text-left p-3.5 rounded-xl bg-white border border-slate-200 hover:border-indigo-300 hover:bg-indigo-50/40 transition-all shadow-sm">',
-      '  <div class="flex items-start justify-between gap-2">',
-      '    <div class="min-w-0 space-y-1">',
-      '      <div class="flex flex-wrap items-center gap-1.5">',
-      '        ' + typeBadge,
-      '        <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-bold uppercase">' + _resiEsc(r.platform || '-') + '</span>',
-      '        <span class="text-xs font-black text-slate-800 truncate">' + _resiEsc(r.shop_label || '-') + '</span>',
+      '<div class="w-full rounded-xl bg-white border border-slate-200 hover:border-indigo-300 transition-all shadow-sm overflow-hidden">',
+      '  <button type="button" onclick="closePendingResiListModal(); lookupAndPromptResi(\'' + _resiAttr(lookupKey) + '\')" class="w-full text-left p-3.5 hover:bg-indigo-50/40 transition-all">',
+      '    <div class="flex items-start justify-between gap-2">',
+      '      <div class="min-w-0 space-y-1">',
+      '        <div class="flex flex-wrap items-center gap-1.5">',
+      '          ' + typeBadge,
+      '          <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 text-[9px] font-bold uppercase">' + _resiEsc(r.platform || '-') + '</span>',
+      '          <span class="text-xs font-black text-slate-800 truncate">' + _resiEsc(r.shop_label || '-') + '</span>',
+      '        </div>',
+      '        <p class="text-xs font-mono font-bold text-indigo-700">Pesanan: ' + _resiEsc(r.no_pesanan) + (r.no_resi ? ' • Resi: ' + _resiEsc(r.no_resi) : '') + '</p>',
+      '        <p class="text-[11px] text-slate-500">' + _resiEsc(r.pelanggan_nama || 'Pelanggan belum ditautkan') + ' • ' + _resiEsc(_formatResiDateTime(r.created_at)) + '</p>',
+      '        <div class="flex flex-wrap gap-1.5 pt-0.5">' + unmapped + '</div>',
       '      </div>',
-      '      <p class="text-xs font-mono font-bold text-indigo-700">Pesanan: ' + _resiEsc(r.no_pesanan) + (r.no_resi ? ' • Resi: ' + _resiEsc(r.no_resi) : '') + '</p>',
-      '      <p class="text-[11px] text-slate-500">' + _resiEsc(r.pelanggan_nama || 'Pelanggan belum ditautkan') + ' • ' + _resiEsc(_formatResiDateTime(r.created_at)) + '</p>',
-      '      <div class="flex flex-wrap gap-1.5 pt-0.5">' + unmapped + '</div>',
+      '      <div class="text-right shrink-0">',
+      '        <p class="text-xs font-black font-mono text-slate-800">' + _resiRp(r.est_total || 0) + '</p>',
+      '        <p class="text-[10px] text-slate-400 mt-0.5">' + Number(r.item_count || 0) + ' item</p>',
+      '      </div>',
       '    </div>',
-      '    <div class="text-right shrink-0">',
-      '      <p class="text-xs font-black font-mono text-slate-800">' + _resiRp(r.est_total || 0) + '</p>',
-      '      <p class="text-[10px] text-slate-400 mt-0.5">' + Number(r.item_count || 0) + ' item</p>',
-      '    </div>',
+      '  </button>',
+      '  <div class="flex items-center justify-end gap-2 px-3.5 py-2 bg-slate-50 border-t border-slate-100">',
+      '    <button type="button" onclick="event.stopPropagation(); deferPendingResiToTomorrow(' + Number(r.id) + ', \'' + _resiAttr(r.no_pesanan || '') + '\')" class="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-800 text-[10px] font-bold transition-colors">Dikirim Besok</button>',
+      '    <button type="button" onclick="event.stopPropagation(); cancelPendingResi(' + Number(r.id) + ', \'' + _resiAttr(r.no_pesanan || '') + '\')" class="px-2.5 py-1 rounded-lg bg-rose-100 hover:bg-rose-200 text-rose-700 text-[10px] font-bold transition-colors">Cancel</button>',
       '  </div>',
-      '</button>'
+      '</div>'
     ].join('\n');
   }).join('\n');
+}
+
+function _getTodayWitaYmd(offsetDays = 0) {
+  const d = new Date(Date.now() + 8 * 3600000 + Number(offsetDays || 0) * 86400000);
+  return d.toISOString().slice(0, 10);
+}
+
+function _getResiPostponeMapLocal() {
+  try {
+    const raw = localStorage.getItem('resi_postpone_until_v1');
+    return raw ? JSON.parse(raw) : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function _getResiPostponeUntilLocal(r) {
+  const dbVal = String(r?.postpone_until || r?.raw_payload?.postpone_until || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(dbVal)) return dbVal;
+  const map = _getResiPostponeMapLocal();
+  const localVal = String(map[String(r?.id ?? '')] || '').trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(localVal) ? localVal : '';
+}
+
+function _setResiPostponeUntilLocal(resiId, ymd) {
+  try {
+    const map = _getResiPostponeMapLocal();
+    if (ymd) map[String(resiId)] = ymd;
+    else delete map[String(resiId)];
+    localStorage.setItem('resi_postpone_until_v1', JSON.stringify(map));
+  } catch (_) {}
+}
+
+async function deferPendingResiToTomorrow(resiId, noPesanan) {
+  const tomorrowYmd = _getTodayWitaYmd(1);
+  const ok = typeof Swal !== 'undefined'
+    ? (await Swal.fire({
+        icon: 'question',
+        title: 'Tunda Dikirim Besok?',
+        html: 'Pesanan <b>' + _resiEsc(noPesanan || ('#' + resiId)) + '</b> akan disembunyikan hari ini dan <b>otomatis muncul kembali</b> besok (' + tomorrowYmd + ').',
+        showCancelButton: true,
+        confirmButtonText: 'Ya, Dikirim Besok',
+        cancelButtonText: 'Batal',
+        confirmButtonColor: '#d97706'
+      })).isConfirmed
+    : window.confirm('Tunda pesanan ' + (noPesanan || resiId) + ' ke besok (' + tomorrowYmd + ')?');
+  if (!ok) return;
+
+  _setResiPostponeUntilLocal(resiId, tomorrowYmd);
+  if (supabaseClient) {
+    try {
+      const { data: row } = await supabaseClient.from('resi_import_log').select('raw_payload').eq('id', resiId).maybeSingle();
+      const mergedPayload = Object.assign({}, (row && row.raw_payload) || {}, {
+        postpone_until: tomorrowYmd,
+        postponed_at: new Date().toISOString()
+      });
+      const { error } = await supabaseClient.from('resi_import_log').update({ raw_payload: mergedPayload }).eq('id', resiId);
+      if (error) console.warn('[resi-pending] update postpone_until warning:', error.message);
+    } catch (e) {
+      console.warn('[resi-pending] defer exception:', e);
+    }
+  }
+  _markPendingResiRemovedLocally(resiId);
+  _resiToast('success', 'Resi ditunda. Akan muncul kembali besok (' + tomorrowYmd + ').');
+}
+
+async function cancelPendingResi(resiId, noPesanan) {
+  const ok = typeof Swal !== 'undefined'
+    ? (await Swal.fire({
+        icon: 'warning',
+        title: 'Batalkan (Cancel) Resi?',
+        html: 'Pesanan <b>' + _resiEsc(noPesanan || ('#' + resiId)) + '</b> akan diubah ke status <b>CANCELLED</b> dan tidak lagi ditampilkan di Daftar Resi Pending.',
+        showCancelButton: true,
+        confirmButtonText: 'Ya, Cancel Resi',
+        cancelButtonText: 'Batal',
+        confirmButtonColor: '#e11d48'
+      })).isConfirmed
+    : window.confirm('Cancel pesanan ' + (noPesanan || resiId) + '?');
+  if (!ok) return;
+
+  if (supabaseClient) {
+    const { data: row } = await supabaseClient.from('resi_import_log').select('raw_payload').eq('id', resiId).maybeSingle();
+    const mergedPayload = Object.assign({}, (row && row.raw_payload) || {}, {
+      cancelled_at: new Date().toISOString(),
+      cancelled_from: 'daftar_resi_pending'
+    });
+    const { error } = await supabaseClient.from('resi_import_log').update({ status: 'CANCELLED', raw_payload: mergedPayload }).eq('id', resiId);
+    if (error) {
+      _resiToast('error', 'Gagal membatalkan resi: ' + error.message, 4000);
+      return;
+    }
+  }
+  _setResiPostponeUntilLocal(resiId, '');
+  _markPendingResiRemovedLocally(resiId);
+  _resiToast('success', 'Resi ' + (noPesanan || ('#' + resiId)) + ' berhasil di-cancel.');
 }
 
 // ============================================================================
