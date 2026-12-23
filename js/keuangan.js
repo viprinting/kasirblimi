@@ -19,7 +19,10 @@ const _keuanganState = {
   piutangFilterStatus: 'belum_lunas',  // 'belum_lunas' | 'lunas' | 'semua'
   piutangSearch: '',
   piutangSort: 'terlama',
-  piutangDateFilter: '',               // '' (semua) | 'YYYY-MM-DD'              // 'terlama' | 'terbaru' | 'sisa_desc'
+  piutangDateStart: '',                // '' | 'YYYY-MM-DD'
+  piutangDateEnd: '',                  // '' | 'YYYY-MM-DD'
+  piutangPage: 1,
+  piutangPageSize: 30,
   selectedUtangIds: new Set(),
   selectedPiutangIds: new Set(),
   activeSingleUtang: null,
@@ -663,8 +666,11 @@ function _kwGetFilteredPiutangRows() {
   const rows = _keuanganState.piutangRows.filter((r) => {
     if (_keuanganState.piutangFilterStatus === 'belum_lunas' && r.isLunas) return false;
     if (_keuanganState.piutangFilterStatus === 'lunas' && !r.isLunas) return false;
-    if (_keuanganState.piutangDateFilter) {
-      if (_kwRowYmd(r.waktu) !== _keuanganState.piutangDateFilter) return false;
+    if (_keuanganState.piutangDateStart || _keuanganState.piutangDateEnd) {
+      const _ymd = _kwRowYmd(r.waktu);
+      if (!_ymd) return false;
+      if (_keuanganState.piutangDateStart && _ymd < _keuanganState.piutangDateStart) return false;
+      if (_keuanganState.piutangDateEnd && _ymd > _keuanganState.piutangDateEnd) return false;
     }
     if (q) {
       const hay = `${r.id} ${r.id_penjualan} ${r.pelanggan} ${r.keterangan} ${r.status}`.toLowerCase();
@@ -725,6 +731,13 @@ function _renderUtangView(targetId = 'menu-container', errorMsg = '') {
   const supplierSet = new Set(unpaidAll.map((r) => r.supplier));
   const filtered = _kwGetFilteredUtangRows();
   const filteredSisa = filtered.reduce((s, r) => s + r.sisa, 0);
+  const piutPageSize = Math.max(10, Number(_keuanganState.piutangPageSize || 30));
+  const piutTotalPages = Math.max(1, Math.ceil(filtered.length / piutPageSize));
+  const piutCurPage = Math.min(Math.max(1, Number(_keuanganState.piutangPage || 1)), piutTotalPages);
+  _keuanganState.piutangPage = piutCurPage;
+  const piutStartIdx = (piutCurPage - 1) * piutPageSize;
+  const piutEndIdx = Math.min(filtered.length, piutStartIdx + piutPageSize);
+  const pagedRows = filtered.slice(piutStartIdx, piutEndIdx);
   const selCount = _keuanganState.selectedUtangIds.size;
   const selTotal = unpaidAll.filter((r) => _keuanganState.selectedUtangIds.has(r.id)).reduce((s, r) => s + r.sisa, 0);
 
@@ -744,7 +757,7 @@ function _renderUtangView(targetId = 'menu-container', errorMsg = '') {
   const rowsHtml = errorMsg
     ? `<div class="modern-card p-6 text-center text-xs font-semibold text-rose-600">Gagal memuat data utang: ${_kwEsc(errorMsg)}</div>`
     : (filtered.length
-        ? `<div class="grid grid-cols-1 lg:grid-cols-2 gap-3">${filtered.map((r) => {
+        ? `<div class="grid grid-cols-1 lg:grid-cols-2 gap-3">${pagedRows.map((r) => {
             const w = _kwFormatWaktu(r.waktu);
             const age = _kwDaysElapsed(r.waktu);
             const checked = _keuanganState.selectedUtangIds.has(r.id);
@@ -828,6 +841,7 @@ function _renderUtangView(targetId = 'menu-container', errorMsg = '') {
     '  </div>',
     '',
     rowsHtml,
+    _kwBuildPiutangPaginationHtml(filtered.length, piutCurPage, piutTotalPages, piutPageSize, piutStartIdx, piutEndIdx),
     '</div>'
   ].join('\n');
 
@@ -1264,6 +1278,13 @@ function _renderPiutangView(targetId = 'menu-container', errorMsg = '') {
   const custSet = new Set(unpaidAll.map((r) => r.pelanggan));
   const filtered = _kwGetFilteredPiutangRows();
   const filteredSisa = filtered.reduce((s, r) => s + r.sisa, 0);
+  const piutPageSize = Math.max(10, Number(_keuanganState.piutangPageSize || 30));
+  const piutTotalPages = Math.max(1, Math.ceil(filtered.length / piutPageSize));
+  const piutCurPage = Math.min(Math.max(1, Number(_keuanganState.piutangPage || 1)), piutTotalPages);
+  _keuanganState.piutangPage = piutCurPage;
+  const piutStartIdx = (piutCurPage - 1) * piutPageSize;
+  const piutEndIdx = Math.min(filtered.length, piutStartIdx + piutPageSize);
+  const pagedRows = filtered.slice(piutStartIdx, piutEndIdx);
   const selCount = _keuanganState.selectedPiutangIds.size;
   const selTotal = unpaidAll.filter((r) => _keuanganState.selectedPiutangIds.has(r.id)).reduce((s, r) => s + r.sisa, 0);
 
@@ -1280,7 +1301,7 @@ function _renderPiutangView(targetId = 'menu-container', errorMsg = '') {
   const rowsHtml = errorMsg
     ? `<div class="modern-card p-6 text-center text-xs font-semibold text-rose-600">Gagal memuat data piutang: ${_kwEsc(errorMsg)}</div>`
     : (filtered.length
-        ? `<div class="grid grid-cols-1 lg:grid-cols-2 gap-3">${filtered.map((r) => {
+        ? `<div class="grid grid-cols-1 lg:grid-cols-2 gap-3">${pagedRows.map((r) => {
             const w = _kwFormatWaktu(r.waktu);
             const age = _kwDaysElapsed(r.waktu);
             const checked = _keuanganState.selectedPiutangIds.has(r.id);
@@ -1351,12 +1372,12 @@ function _renderPiutangView(targetId = 'menu-container', errorMsg = '') {
     '        <i data-lucide="search" class="absolute left-3 top-2.5 w-4 h-4 text-slate-400"></i>',
     `        <input type="text" id="kw-piutang-search" value="${_kwAttr(_keuanganState.piutangSearch)}" oninput="_kwOnPiutangSearch(this.value)" placeholder="Cari nama pelanggan, ID nota, atau keterangan..." class="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm outline-none focus:ring-2 focus:ring-amber-400">`,
     '      </div>',
-    '      <select onchange="_keuanganState.piutangFilterStatus = this.value; _renderPiutangView()" class="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none">',
+    '      <select onchange="_keuanganState.piutangFilterStatus = this.value; _keuanganState.piutangPage = 1; _renderPiutangView()" class="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none">',
     `        <option value="belum_lunas" ${_keuanganState.piutangFilterStatus === 'belum_lunas' ? 'selected' : ''}>Belum Lunas</option>`,
     `        <option value="lunas" ${_keuanganState.piutangFilterStatus === 'lunas' ? 'selected' : ''}>Lunas</option>`,
     `        <option value="semua" ${_keuanganState.piutangFilterStatus === 'semua' ? 'selected' : ''}>Semua</option>`,
     '      </select>',
-    '      <select onchange="_keuanganState.piutangSort = this.value; _renderPiutangView()" class="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none">',
+    '      <select onchange="_keuanganState.piutangSort = this.value; _keuanganState.piutangPage = 1; _renderPiutangView()" class="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none">',
     `        <option value="terlama" ${_keuanganState.piutangSort === 'terlama' ? 'selected' : ''}>Terlama</option>`,
     `        <option value="terbaru" ${_keuanganState.piutangSort === 'terbaru' ? 'selected' : ''}>Terbaru</option>`,
     `        <option value="sisa_desc" ${_keuanganState.piutangSort === 'sisa_desc' ? 'selected' : ''}>Sisa Terbesar</option>`,
@@ -1365,19 +1386,23 @@ function _renderPiutangView(targetId = 'menu-container', errorMsg = '') {
     '    </div>',
     '    <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">',
     '      <div class="inline-flex flex-wrap items-center gap-1 bg-slate-50 p-1 rounded-xl border border-slate-200">',
-    '        <button type="button" onclick="_kwShiftPiutangDay(-1)" title="Geser 1 hari mundur" class="px-2 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-bold whitespace-nowrap transition-all">-1 Hari</button>',
-    '        <button type="button" onclick="_kwShiftPiutangDay(1)" title="Geser 1 hari maju" class="px-2 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-bold whitespace-nowrap transition-all">+1 Hari</button>',
-    `        <input type="date" id="kw-piutang-date" value="${_kwAttr(_keuanganState.piutangDateFilter || '')}" onchange="_kwSetPiutangDate(this.value)" class="px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-700 outline-none focus:ring-2 focus:ring-amber-400">`,
-    `        <button type="button" onclick="_kwSetPiutangDate(_kwTodayYmd(0))" class="px-2.5 py-1.5 rounded-lg ${_keuanganState.piutangDateFilter === _kwTodayYmd(0) ? 'bg-amber-500 text-white' : 'bg-white hover:bg-amber-50 text-amber-700 border border-amber-200'} text-[11px] font-bold whitespace-nowrap transition-all">Hari Ini</button>`,
-    `        <button type="button" onclick="_kwSetPiutangDate('')" class="px-2.5 py-1.5 rounded-lg ${!_keuanganState.piutangDateFilter ? 'bg-slate-800 text-white' : 'bg-white hover:bg-slate-100 text-slate-600 border border-slate-200'} text-[11px] font-bold whitespace-nowrap transition-all">Semua</button>`,
+    '        <button type="button" onclick="_kwShiftPiutangRange(-1)" title="Geser 1 hari mundur" class="px-2 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-bold whitespace-nowrap transition-all">-1 Hari</button>',
+    '        <button type="button" onclick="_kwShiftPiutangRange(1)" title="Geser 1 hari maju" class="px-2 py-1.5 rounded-lg bg-white hover:bg-slate-100 border border-slate-200 text-slate-700 text-[11px] font-bold whitespace-nowrap transition-all">+1 Hari</button>',
+    `        <input type="date" id="kw-piutang-start" value="${_kwAttr(_keuanganState.piutangDateStart || '')}" onchange="_kwSetPiutangDateRange(this.value, _keuanganState.piutangDateEnd)" title="Dari Tanggal" class="px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-700 outline-none focus:ring-2 focus:ring-amber-400">`,
+    '        <span class="text-[11px] font-bold text-slate-400 px-0.5">s/d</span>',
+    `        <input type="date" id="kw-piutang-end" value="${_kwAttr(_keuanganState.piutangDateEnd || '')}" onchange="_kwSetPiutangDateRange(_keuanganState.piutangDateStart, this.value)" title="Sampai Tanggal" class="px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-700 outline-none focus:ring-2 focus:ring-amber-400">`,
+    `        <button type="button" onclick="_kwSetPiutangPreset('today')" class="px-2.5 py-1.5 rounded-lg ${(_keuanganState.piutangDateStart === _kwTodayYmd(0) && _keuanganState.piutangDateEnd === _kwTodayYmd(0)) ? 'bg-amber-500 text-white' : 'bg-white hover:bg-amber-50 text-amber-700 border border-amber-200'} text-[11px] font-bold whitespace-nowrap transition-all">Hari Ini</button>`,
+    `        <button type="button" onclick="_kwSetPiutangPreset('month')" class="px-2.5 py-1.5 rounded-lg ${(_keuanganState.piutangDateStart === _kwMonthRangeYmd().start && _keuanganState.piutangDateEnd === _kwMonthRangeYmd().end) ? 'bg-amber-500 text-white' : 'bg-white hover:bg-amber-50 text-amber-700 border border-amber-200'} text-[11px] font-bold whitespace-nowrap transition-all">Bulan Ini</button>`,
+    `        <button type="button" onclick="_kwSetPiutangPreset('all')" class="px-2.5 py-1.5 rounded-lg ${(!_keuanganState.piutangDateStart && !_keuanganState.piutangDateEnd) ? 'bg-slate-800 text-white' : 'bg-white hover:bg-slate-100 text-slate-600 border border-slate-200'} text-[11px] font-bold whitespace-nowrap transition-all">Semua</button>`,
     '      </div>',
-    `      <span class="text-[11px] font-bold text-slate-500">Periode: <b class="text-slate-700">${_kwEsc(_kwFormatYmdLabel(_keuanganState.piutangDateFilter))}</b></span>`,
+    `      <span class="text-[11px] font-bold text-slate-500">Periode: <b class="text-slate-700">${_kwEsc(_kwFormatRangeLabel(_keuanganState.piutangDateStart, _keuanganState.piutangDateEnd))}</b></span>`,
     '    </div>',
     custChipsHtml ? `    <div class="flex items-center gap-1.5 overflow-x-auto custom-scrollbar pb-0.5">${custChipsHtml}</div>` : '',
     `    <div class="flex justify-between text-[11px] text-slate-500 font-semibold"><span>Menampilkan ${filtered.length} nota</span><span>Subtotal Sisa: <b class="font-mono text-amber-600">${_kwEsc(_kwRp(filteredSisa))}</b></span></div>`,
     '  </div>',
     '',
     rowsHtml,
+    _kwBuildPiutangPaginationHtml(filtered.length, piutCurPage, piutTotalPages, piutPageSize, piutStartIdx, piutEndIdx),
     '</div>'
   ].join('\n');
 
@@ -1385,7 +1410,7 @@ function _renderPiutangView(targetId = 'menu-container', errorMsg = '') {
 }
 
 function _kwOnPiutangSearch(val) {
-  _keuanganState.piutangSearch = String(val || '');
+  _keuanganState.piutangSearch = String(val || ''); _keuanganState.piutangPage = 1;
   clearTimeout(_keuanganState.piutangSearchTimer);
   _keuanganState.piutangSearchTimer = setTimeout(() => {
     _renderPiutangView();
@@ -1395,7 +1420,7 @@ function _kwOnPiutangSearch(val) {
 }
 
 function _kwSetPiutangSearch(name) {
-  _keuanganState.piutangSearch = _keuanganState.piutangSearch.toUpperCase() === String(name).toUpperCase() ? '' : String(name);
+  _keuanganState.piutangSearch = _keuanganState.piutangSearch.toUpperCase() === String(name).toUpperCase() ? '' : String(name); _keuanganState.piutangPage = 1;
   _renderPiutangView();
 }
 
@@ -3034,4 +3059,125 @@ function _kwShiftPiutangDay(delta) {
     _keuanganState.piutangDateFilter = dt.toISOString().slice(0, 10);
   }
   _renderPiutangView();
+}
+
+
+// ============================================================================
+// RENTANG TANGGAL & PAGINATION PIUTANG (GAYA RIWAYAT)
+// ============================================================================
+function _kwMonthRangeYmd() {
+  const today = _kwTodayYmd(0);
+  const ym = today.slice(0, 7);
+  const parts = ym.split('-').map(Number);
+  const lastDay = new Date(Date.UTC(parts[0], parts[1], 0)).getUTCDate();
+  return {
+    start: `${ym}-01`,
+    end: `${ym}-${String(lastDay).padStart(2, '0')}`
+  };
+}
+
+function _kwFormatRangeLabel(startYmd, endYmd) {
+  if (!startYmd && !endYmd) return 'Semua Tanggal';
+  if (startYmd && endYmd) {
+    if (startYmd === endYmd) return _kwFormatYmdLabel(startYmd);
+    return `${_kwFormatYmdLabel(startYmd)} – ${_kwFormatYmdLabel(endYmd)}`;
+  }
+  if (startYmd) return `Mulai ${_kwFormatYmdLabel(startYmd)}`;
+  return `s/d ${_kwFormatYmdLabel(endYmd)}`;
+}
+
+function _kwAddDaysYmd(ymd, delta) {
+  const base = ymd || _kwTodayYmd(0);
+  const parts = String(base).split('-').map(Number);
+  if (parts.length !== 3) return _kwTodayYmd(delta);
+  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + Number(delta || 0)));
+  return dt.toISOString().slice(0, 10);
+}
+
+function _kwSetPiutangDateRange(startYmd, endYmd) {
+  let s = String(startYmd || '').trim();
+  let e = String(endYmd || '').trim();
+  if (s && e && s > e) {
+    const tmp = s; s = e; e = tmp;
+  }
+  _keuanganState.piutangDateStart = s;
+  _keuanganState.piutangDateEnd = e;
+  _keuanganState.piutangPage = 1;
+  _renderPiutangView();
+}
+
+function _kwShiftPiutangRange(delta) {
+  const s = _keuanganState.piutangDateStart;
+  const e = _keuanganState.piutangDateEnd;
+  if (!s && !e) {
+    const target = _kwTodayYmd(delta);
+    _keuanganState.piutangDateStart = target;
+    _keuanganState.piutangDateEnd = target;
+  } else {
+    _keuanganState.piutangDateStart = _kwAddDaysYmd(s || e, delta);
+    _keuanganState.piutangDateEnd = _kwAddDaysYmd(e || s, delta);
+  }
+  _keuanganState.piutangPage = 1;
+  _renderPiutangView();
+}
+
+function _kwSetPiutangPreset(preset) {
+  if (preset === 'today') {
+    const t = _kwTodayYmd(0);
+    _keuanganState.piutangDateStart = t;
+    _keuanganState.piutangDateEnd = t;
+  } else if (preset === 'month') {
+    const mr = _kwMonthRangeYmd();
+    _keuanganState.piutangDateStart = mr.start;
+    _keuanganState.piutangDateEnd = mr.end;
+  } else {
+    _keuanganState.piutangDateStart = '';
+    _keuanganState.piutangDateEnd = '';
+  }
+  _keuanganState.piutangPage = 1;
+  _renderPiutangView();
+}
+
+function setPiutangPage(page) {
+  const p = Math.max(1, Number(page || 1));
+  _keuanganState.piutangPage = p;
+  _renderPiutangView();
+  const el = document.getElementById('section-piutang');
+  if (el && typeof el.scrollIntoView === 'function') {
+    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }
+}
+
+function setPiutangPageSize(size) {
+  _keuanganState.piutangPageSize = Math.max(10, Number(size || 30));
+  _keuanganState.piutangPage = 1;
+  _renderPiutangView();
+}
+
+function _kwBuildPiutangPaginationHtml(totalRows, curPage, totalPages, pageSize, startIdx, endIdx) {
+  if (totalRows <= 0) return '';
+  const startLabel = (startIdx + 1).toLocaleString('id-ID');
+  const endLabel = endIdx.toLocaleString('id-ID');
+  const totalLabel = totalRows.toLocaleString('id-ID');
+  const sizeOpts = [30, 50, 100, 250, 500, 1000]
+    .map((n) => `<option value="${n}" ${Number(pageSize) === n ? 'selected' : ''}>${n} / hal</option>`)
+    .join('');
+
+  const navButtons = totalPages > 1
+    ? [
+        `<button type="button" onclick="setPiutangPage(1)" ${curPage <= 1 ? 'disabled' : ''} class="px-2 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold disabled:opacity-40" title="Halaman Pertama">&laquo;</button>`,
+        `<button type="button" onclick="setPiutangPage(${curPage - 1})" ${curPage <= 1 ? 'disabled' : ''} class="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold disabled:opacity-40">Sebelumnya</button>`,
+        `<div class="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600 px-1"><span>Hal</span><input type="number" min="1" max="${totalPages}" value="${curPage}" onchange="setPiutangPage(Number(this.value))" class="w-14 px-1.5 py-1 rounded-lg border border-slate-200 bg-white text-center text-xs font-black text-slate-800 outline-none focus:ring-2 focus:ring-amber-400"><span>/ ${totalPages.toLocaleString('id-ID')}</span></div>`,
+        `<button type="button" onclick="setPiutangPage(${curPage + 1})" ${curPage >= totalPages ? 'disabled' : ''} class="px-2.5 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold disabled:opacity-40">Berikutnya</button>`,
+        `<button type="button" onclick="setPiutangPage(${totalPages})" ${curPage >= totalPages ? 'disabled' : ''} class="px-2 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold disabled:opacity-40" title="Halaman Terakhir">&raquo;</button>`
+      ].join('\n')
+    : `<span class="text-xs font-bold text-slate-400">Hal 1 / 1</span>`;
+
+  return [
+    '<div class="modern-card p-3 sm:p-4 flex flex-col sm:flex-row items-center justify-between gap-3">',
+    `  <span class="text-xs font-semibold text-slate-500">Menampilkan <b class="text-slate-800">${startLabel}–${endLabel}</b> dari <b class="text-slate-800">${totalLabel}</b> nota</span>`,
+    `  <div class="flex flex-wrap items-center justify-center gap-1.5">${navButtons}</div>`,
+    `  <select onchange="setPiutangPageSize(this.value)" class="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 outline-none">${sizeOpts}</select>`,
+    '</div>'
+  ].join('\n');
 }
