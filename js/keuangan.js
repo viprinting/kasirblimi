@@ -18,7 +18,8 @@ const _keuanganState = {
   utangSort: 'terlama',                // 'terlama' | 'terbaru' | 'sisa_desc'
   piutangFilterStatus: 'belum_lunas',  // 'belum_lunas' | 'lunas' | 'semua'
   piutangSearch: '',
-  piutangSort: 'terlama',              // 'terlama' | 'terbaru' | 'sisa_desc'
+  piutangSort: 'terlama',
+  piutangDateFilter: '',               // '' (semua) | 'YYYY-MM-DD'              // 'terlama' | 'terbaru' | 'sisa_desc'
   selectedUtangIds: new Set(),
   selectedPiutangIds: new Set(),
   activeSingleUtang: null,
@@ -662,6 +663,9 @@ function _kwGetFilteredPiutangRows() {
   const rows = _keuanganState.piutangRows.filter((r) => {
     if (_keuanganState.piutangFilterStatus === 'belum_lunas' && r.isLunas) return false;
     if (_keuanganState.piutangFilterStatus === 'lunas' && !r.isLunas) return false;
+    if (_keuanganState.piutangDateFilter) {
+      if (_kwRowYmd(r.waktu) !== _keuanganState.piutangDateFilter) return false;
+    }
     if (q) {
       const hay = `${r.id} ${r.id_penjualan} ${r.pelanggan} ${r.keterangan} ${r.status}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -2976,3 +2980,48 @@ window.saveTransfer = eksekusiTransfer;
 window.fetchCancelList = fetchCancelList;
 window.fetchPendingOrders = fetchPendingOrders;
 window.selesaikanPendingOrder = selesaikanPendingOrder;
+
+// ============================================================================
+// FILTER TANGGAL PIUTANG (GAYA RIWAYAT: -1 HARI / +1 HARI / HARI INI / SEMUA)
+// ============================================================================
+function _kwTodayYmd(offsetDays = 0) {
+  const tzOff = _kwGetTzOffsetMinutes();
+  const d = new Date(Date.now() + tzOff * 60000 + Number(offsetDays || 0) * 86400000);
+  return d.toISOString().slice(0, 10);
+}
+
+function _kwRowYmd(isoStr) {
+  if (!isoStr) return '';
+  const d = new Date(isoStr);
+  if (isNaN(d.getTime())) return '';
+  const tzOff = _kwGetTzOffsetMinutes();
+  return new Date(d.getTime() + tzOff * 60000).toISOString().slice(0, 10);
+}
+
+function _kwFormatYmdLabel(ymd) {
+  if (!ymd) return 'Semua Tanggal';
+  const today = _kwTodayYmd(0);
+  const yesterday = _kwTodayYmd(-1);
+  if (ymd === today) return 'Hari Ini';
+  if (ymd === yesterday) return 'Kemarin';
+  const parts = String(ymd).split('-');
+  if (parts.length !== 3) return ymd;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+}
+
+function _kwSetPiutangDate(ymd) {
+  _keuanganState.piutangDateFilter = String(ymd || '').trim();
+  _renderPiutangView();
+}
+
+function _kwShiftPiutangDay(delta) {
+  const base = _keuanganState.piutangDateFilter || _kwTodayYmd(0);
+  const parts = base.split('-').map(Number);
+  if (parts.length !== 3) {
+    _keuanganState.piutangDateFilter = _kwTodayYmd(delta);
+  } else {
+    const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + Number(delta || 0)));
+    _keuanganState.piutangDateFilter = dt.toISOString().slice(0, 10);
+  }
+  _renderPiutangView();
+}
