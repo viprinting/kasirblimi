@@ -476,9 +476,52 @@ async function refreshResiPendingList(options = {}) {
     /* RESI_PENDING_CANCEL_DEFER_V1 */
     const _todayWita = _getTodayWitaYmd();
     const rawItems = Array.isArray(data?.items) ? data.items : [];
+
+    // Cek silang 1x query ke public.transaksi agar resi yang sudah diinput otomatis hilang dari Pending
+    const _alreadyInTrxIds = new Set();
+    try {
+      const orFilters = [];
+      for (const r of rawItems) {
+        const codes = [
+          _normalizeResiCode(r?.no_resi),
+          _normalizeResiCode(r?.no_pesanan)
+        ].filter((k) => k && k.length >= 6);
+        for (const c of new Set(codes)) {
+          orFilters.push(`keterangan.ilike.%${c}%`);
+        }
+      }
+      if (orFilters.length > 0) {
+        const { data: trxHits, error: trxErr } = await supabaseClient
+          .from('transaksi')
+          .select('keterangan')
+          .or(orFilters.join(','))
+          .neq('kategori', 'DIHAPUS')
+          .limit(200);
+        if (!trxErr && Array.isArray(trxHits)) {
+          const activeKets = trxHits
+            .map((t) => String(t?.keterangan || '').toUpperCase())
+            .filter((k) => !/\[DIHAPUS/i.test(k));
+          for (const r of rawItems) {
+            const cResi = _normalizeResiCode(r?.no_resi);
+            const cOrder = _normalizeResiCode(r?.no_pesanan);
+            const foundInTrx = activeKets.some((ket) =>
+              (cResi && cResi.length >= 6 && ket.includes(cResi)) ||
+              (cOrder && cOrder.length >= 6 && ket.includes(cOrder))
+            );
+            if (foundInTrx) {
+              _alreadyInTrxIds.add(String(r?.id ?? ''));
+            }
+          }
+        }
+      }
+    } catch (syncErr) {
+      console.warn('[resi-pending] cross-check transaksi warning:', syncErr);
+    }
+
     const _isHiddenPending = (r) => {
       const idStr = String(r?.id ?? '');
       if (_resiState.recentlyConfirmedIds.has(idStr)) return true;
+      if (_alreadyInTrxIds.has(idStr)) return true;
       if (String(r?.status || '').toUpperCase() === 'CANCELLED') return true;
       const pu = _getResiPostponeUntilLocal(r);
       if (pu && pu > _todayWita) return true;
