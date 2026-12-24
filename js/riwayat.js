@@ -1936,6 +1936,217 @@ function _rw2RenderPagination(pagEl, totalRows) {
     showAlways: totalRows > 1000
   });
 }
+const _rw2PiutDetailState = { items: [], query: '', limit: 50 };
+
+function _rw2FmtInt(n) {
+  return Math.max(0, Math.round(Number(n) || 0)).toString().replace(/\B(?=(\d{3})+(?!\d))/g, '.');
+}
+
+function _rw2ParseIdrNum(raw) {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : 0;
+  let s = String(raw || '').trim().replace(/,/g, '');
+  if (/^\d{1,3}(\.\d{3})+$/.test(s)) s = s.replace(/\./g, '');
+  const n = Number(s);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function _rw2FormatRawRpInText(str) {
+  return String(str || '').replace(/Rp\s*([0-9]+)(?![0-9.,])/gi, (_, num) => {
+    const n = Number(num);
+    return Number.isFinite(n) ? _rw2Rp(n) : `Rp ${num}`;
+  });
+}
+
+function _rw2IsPenerimaanPiutang(r) {
+  if (!r) return false;
+  const kat = String(r.kategori || '').trim().toUpperCase();
+  if (kat === 'PENERIMAAN PIUTANG' || kat === 'PELUNASAN PIUTANG') return true;
+  const det = _parseTrxDetailJson(r);
+  if (det && typeof det === 'object' && String(det.kind || '').toUpperCase() === 'PENERIMAAN_PIUTANG') return true;
+  const ket = String(r.keterangan || '').trim();
+  return /^Penerimaan Piutang:/i.test(ket) || /^Pelunasan:\s*.*\[TRX-/i.test(ket);
+}
+
+function _rw2ParsePiutangReceipt(r) {
+  if (!r) return null;
+  const det = _parseTrxDetailJson(r) || {};
+  const rawKet = String(r.keterangan || '');
+  const structCount = (det && typeof det === 'object' && Array.isArray(det.allocations)) ? det.allocations.length : -1;
+  const cacheKey = `${structCount}:${rawKet.length}:${rawKet.slice(0, 64)}:${rawKet.slice(-48)}:${Number(r.masuk || 0)}`;
+  if (r._piutReceiptCache && r._piutReceiptCache.key === cacheKey) {
+    return r._piutReceiptCache.value;
+  }
+
+  let workKet = rawKet.trim();
+  let deletedNote = '';
+  const delMatch = workKet.match(/\s*\[DIHAPUS:\s*([\s\S]*?)\]\s*$/i);
+  if (delMatch) {
+    deletedNote = delMatch[1].trim();
+    workKet = workKet.slice(0, delMatch.index).trim();
+  }
+
+  let ref = (det && typeof det === 'object' && det.ref) ? String(det.ref).trim() : '';
+  const refMatch = workKet.match(/\s*\u2022\s*Ref:\s*([^\[]+?)\s*$/i);
+  if (refMatch) {
+    if (!ref) ref = refMatch[1].trim();
+    workKet = workKet.slice(0, refMatch.index).trim();
+  }
+
+  const allocations = [];
+  let isStructured = false;
+  if (structCount > 0) {
+    isStructured = true;
+    for (const a of det.allocations) {
+      if (!a || typeof a !== 'object') continue;
+      const idPenjualan = String(a.id_penjualan ?? a.id_ref ?? a.id ?? '').trim();
+      const pelanggan = String(a.pelanggan ?? a.nama_pelanggan ?? a.nama ?? 'PELANGGAN').trim() || 'PELANGGAN';
+      const nominal = _rw2ParseIdrNum(a.nominal ?? a.bayar ?? 0);
+      if (idPenjualan || nominal > 0) {
+        allocations.push({ id_penjualan: idPenjualan || '-', pelanggan, nominal });
+      }
+    }
+  } else if (/^Penerimaan Piutang:/i.test(workKet)) {
+    const reMulti = /(?:^Penerimaan Piutang:\s*|,\s*)([^,\[\]]+?)\s*\[(TRX-[^\]]+)\]\s*\(Rp\s*([0-9.,]+)\)/gi;
+    let m;
+    while ((m = reMulti.exec(workKet)) !== null) {
+      allocations.push({
+        pelanggan: String(m[1] || 'PELANGGAN').trim() || 'PELANGGAN',
+        id_penjualan: String(m[2] || '').trim(),
+        nominal: _rw2ParseIdrNum(m[3])
+      });
+    }
+  } else {
+    const mSingle = workKet.match(/^Pelunasan:\s*([^,\[\]]+?)\s*\[(TRX-[^\]]+)\](?:\s*\(Rp\s*([0-9.,]+)\))?/i);
+    if (mSingle) {
+      allocations.push({
+        pelanggan: String(mSingle[1] || 'PELANGGAN').trim() || 'PELANGGAN',
+        id_penjualan: String(mSingle[2] || '').trim(),
+        nominal: mSingle[3] ? _rw2ParseIdrNum(mSingle[3]) : Math.max(0, Number(r.masuk || 0))
+      });
+    }
+  }
+
+  let pelSummary = [];
+  if (det && typeof det === 'object' && Array.isArray(det.ringkasan_pelanggan) && det.ringkasan_pelanggan.length > 0) {
+    pelSummary = det.ringkasan_pelanggan.map((p) => ({
+      nama: String(p.nama || 'PELANGGAN').trim() || 'PELANGGAN',
+      jumlah_nota: Number(p.jumlah_nota || 0),
+      total: _rw2ParseIdrNum(p.total || 0)
+    }));
+  } else if (allocations.length > 0) {
+    const map = new Map();
+    for (const a of allocations) {
+      const k = a.pelanggan.toUpperCase();
+      if (!map.has(k)) map.set(k, { nama: a.pelanggan, jumlah_nota: 0, total: 0 });
+      const entry = map.get(k);
+      entry.jumlah_nota += 1;
+      entry.total += Number(a.nominal || 0);
+    }
+    pelSummary = [...map.values()].sort((a, b) => (b.total - a.total) || a.nama.localeCompare(b.nama));
+  }
+
+  const sumAlloc = allocations.reduce((acc, a) => acc + Number(a.nominal || 0), 0);
+  const masukNum = Number(r.masuk || 0);
+  const total = masukNum > 0 ? masukNum : (Number(det.total || 0) > 0 ? Number(det.total) : sumAlloc);
+  const jumlahNota = allocations.length || Number(det.jumlah_nota || 0);
+  const jumlahPelanggan = pelSummary.length || Number(det.jumlah_pelanggan || 0);
+
+  let summaryLine = '';
+  if (allocations.length === 1) {
+    const a = allocations[0];
+    summaryLine = `Pelunasan 1 nota \u2022 ${a.pelanggan} [${a.id_penjualan}] (${_rw2Rp(a.nominal)})`;
+  } else if (allocations.length >= 2 && allocations.length <= 3) {
+    summaryLine = `Pelunasan ${allocations.length} nota \u2022 ` +
+      allocations.map((a) => `${a.pelanggan} [${a.id_penjualan}] (${_rw2Rp(a.nominal)})`).join(', ');
+  } else if (jumlahNota > 3) {
+    summaryLine = `Pelunasan ${_rw2FmtInt(jumlahNota)} nota`;
+    if (jumlahPelanggan > 1) {
+      const topNames = pelSummary.slice(0, 2).map((p) => p.nama).join(', ');
+      summaryLine += ` \u2022 ${_rw2FmtInt(jumlahPelanggan)} pelanggan${topNames ? ` (${topNames}${jumlahPelanggan > 2 ? ', dll.' : ''})` : ''}`;
+    } else if (pelSummary.length === 1) {
+      summaryLine += ` \u2022 ${pelSummary[0].nama}`;
+    } else if (r.subjek) {
+      summaryLine += ` \u2022 ${String(r.subjek).trim()}`;
+    }
+  } else {
+    summaryLine = _rw2FormatRawRpInText(workKet || 'Penerimaan Piutang');
+  }
+  if (ref && !summaryLine.toLowerCase().includes(ref.toLowerCase())) {
+    summaryLine += ` \u2022 Ref: ${ref}`;
+  }
+
+  const value = {
+    isStructured,
+    allocations,
+    pelSummary,
+    jumlahNota,
+    jumlahPelanggan,
+    total,
+    ref,
+    deletedNote,
+    summaryLine,
+    rawCleaned: _rw2FormatRawRpInText(workKet)
+  };
+  r._piutReceiptCache = { key: cacheKey, value };
+  return value;
+}
+
+function _rw2RenderPiutAllocRowsHtml(filtered, limit) {
+  if (!filtered.length) {
+    return '<tr><td colspan="3" class="p-4 text-center text-slate-400">Tidak ada nota yang cocok dengan pencarian.</td></tr>';
+  }
+  return filtered.slice(0, limit).map((a, i) => (
+    `<tr class="border-t border-slate-100 hover:bg-slate-50/70">` +
+      `<td class="px-2.5 py-2 text-slate-400 font-mono text-[10px] align-top">${i + 1}</td>` +
+      `<td class="px-2.5 py-2 align-top">` +
+        `<p class="font-bold text-slate-700 leading-tight">${_rw2Esc(a.pelanggan)}</p>` +
+        `<p class="text-[10px] font-mono text-slate-400 mt-0.5">${_rw2Esc(a.id_penjualan)}</p>` +
+      `</td>` +
+      `<td class="px-2.5 py-2 text-right font-mono font-bold text-slate-800 whitespace-nowrap align-top tabular-nums">${_rw2Esc(_rw2Rp(a.nominal))}</td>` +
+    `</tr>`
+  )).join('');
+}
+
+function _rw2UpdatePiutDetailDom() {
+  const tbody = document.getElementById('rw2-piut-tbody');
+  const infoEl = document.getElementById('rw2-piut-count');
+  const moreBtn = document.getElementById('rw2-piut-more-btn');
+  const footer = document.getElementById('rw2-piut-footer');
+  if (!tbody) return;
+  const q = String(_rw2PiutDetailState.query || '').trim().toLowerCase();
+  const filtered = q
+    ? _rw2PiutDetailState.items.filter((a) =>
+        a.pelanggan.toLowerCase().includes(q) || a.id_penjualan.toLowerCase().includes(q))
+    : _rw2PiutDetailState.items;
+  const limit = Math.max(50, Number(_rw2PiutDetailState.limit || 50));
+  tbody.innerHTML = _rw2RenderPiutAllocRowsHtml(filtered, limit);
+  const shown = Math.min(filtered.length, limit);
+  if (infoEl) {
+    infoEl.textContent = `Menampilkan ${_rw2FmtInt(shown)} dari ${_rw2FmtInt(filtered.length)} nota`;
+  }
+  const rem = filtered.length - shown;
+  if (footer) footer.classList.toggle('hidden', rem <= 0);
+  if (moreBtn) {
+    if (rem > 0) {
+      moreBtn.classList.remove('hidden');
+      moreBtn.textContent = `Tampilkan +${Math.min(100, rem)} nota (sisa ${_rw2FmtInt(rem)})`;
+    } else {
+      moreBtn.classList.add('hidden');
+    }
+  }
+}
+
+window._rw2FilterPiutDetail = function (val) {
+  _rw2PiutDetailState.query = String(val || '');
+  _rw2PiutDetailState.limit = 50;
+  _rw2UpdatePiutDetailDom();
+};
+
+window._rw2MorePiutDetail = function () {
+  _rw2PiutDetailState.limit = Number(_rw2PiutDetailState.limit || 50) + 100;
+  _rw2UpdatePiutDetailDom();
+};
+
 function _rw2RenderNormalOrRincian(listEl, pagEl, rows, detailed) {
   const pageSize = Math.max(10, Number(_riwayatState.pageSize || 30));
   const start = (Math.max(1, _riwayatState.page) - 1) * pageSize;
@@ -1961,9 +2172,18 @@ function _rw2RenderNormalOrRincian(listEl, pagEl, rows, detailed) {
     const billing = _rw2CalcBilling(r, items, detailObj);
     const sisa = billing.sisa;
     const branch = _isRiwayatAdmin() ? _getTrxBranchKode(r) : '';
+    const piutInfo = _rw2IsPenerimaanPiutang(r) ? _rw2ParsePiutangReceipt(r) : null;
 
     let itemsHtml = '';
-    if (detailed && items.length > 0) {
+    if (piutInfo && detailed && piutInfo.pelSummary.length > 0) {
+      const topPel = piutInfo.pelSummary.slice(0, 5);
+      itemsHtml = '<div class="mt-2 pt-2 border-t border-slate-100 space-y-1">' +
+        topPel.map((p) =>
+          `<div class="flex justify-between gap-2 text-[11px] text-slate-600"><span class="truncate">${_rw2Esc(p.nama)} <span class="text-slate-400">(${_rw2FmtInt(p.jumlah_nota)} nota)</span></span><span class="font-mono font-bold shrink-0 tabular-nums">${_rw2Esc(_rw2Rp(p.total, false))}</span></div>`
+        ).join('') +
+        (piutInfo.pelSummary.length > 5 ? `<p class="text-[10px] text-slate-400">+${_rw2FmtInt(piutInfo.pelSummary.length - 5)} pelanggan lainnya (buka Detail untuk cari nota)</p>` : '') +
+        '</div>';
+    } else if (detailed && items.length > 0) {
       itemsHtml = '<div class="mt-2 pt-2 border-t border-slate-100 space-y-1">' +
         items.map((it) => {
           const nm = it.nama || it.nama_barang || '-';
@@ -1987,9 +2207,12 @@ function _rw2RenderNormalOrRincian(listEl, pagEl, rows, detailed) {
       r.kategori ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${isDel ? 'bg-rose-100 text-rose-700' : (isTrf ? 'bg-indigo-100 text-indigo-700' : 'bg-slate-100 text-slate-600')}">${_rw2Esc(r.kategori)}</span>` : '',
       branch ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 uppercase">${_rw2Esc(branch)}</span>` : '',
       isRev ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-amber-100 text-amber-800">REVISI</span>' : '',
-      billing.diskon > 0 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-50 text-rose-600 border border-rose-200">Diskon -${_rw2Esc(_rw2Rp(billing.diskon, false))}</span>` : '',
-      billing.diskon > 0 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-50 text-blue-700">Tagihan ${_rw2Esc(_rw2Rp(billing.totalTagihan, false))}</span>` : '',
-      sisa > 0 ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-orange-100 text-orange-700">Sisa ${_rw2Esc(_rw2Rp(sisa, false))}</span>` : ''
+      (piutInfo && piutInfo.jumlahNota > 0) ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-emerald-50 text-emerald-700 border border-emerald-200">${_rw2FmtInt(piutInfo.jumlahNota)} nota</span>` : '',
+      (piutInfo && piutInfo.jumlahPelanggan > 1) ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-50 text-sky-700 border border-sky-200">${_rw2FmtInt(piutInfo.jumlahPelanggan)} pelanggan</span>` : '',
+      (piutInfo && piutInfo.ref) ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-violet-50 text-violet-700 border border-violet-200">Ref: ${_rw2Esc(piutInfo.ref)}</span>` : '',
+      (!piutInfo && billing.diskon > 0) ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-rose-50 text-rose-600 border border-rose-200">Diskon -${_rw2Esc(_rw2Rp(billing.diskon, false))}</span>` : '',
+      (!piutInfo && billing.diskon > 0) ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-blue-50 text-blue-700">Tagihan ${_rw2Esc(_rw2Rp(billing.totalTagihan, false))}</span>` : '',
+      (!piutInfo && sisa > 0) ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-black bg-orange-100 text-orange-700">Sisa ${_rw2Esc(_rw2Rp(sisa, false))}</span>` : ''
     ].filter(Boolean).join('');
 
     return [
@@ -1998,7 +2221,9 @@ function _rw2RenderNormalOrRincian(listEl, pagEl, rows, detailed) {
       '    <div class="min-w-0 flex-1">',
       `      <div class="flex flex-wrap items-center gap-1.5"><span class="text-xs sm:text-sm font-black text-slate-800 ${isDel ? 'line-through' : ''} truncate">${_rw2Esc(pel)}</span>${badges}</div>`,
       `      <p class="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 font-mono">${_rw2Esc(_rw2FormatWaktu(r.waktu))} • ${_rw2Esc(methodLabel)}${r.id ? ' • ' + _rw2Esc(String(r.id)) : ''}</p>`,
-      r.keterangan ? `<p class="text-[11px] text-slate-600 mt-1 break-words">${_rw2Esc(r.keterangan)}</p>` : '',
+      piutInfo
+        ? `<p class="text-[11px] text-slate-600 mt-1 truncate">${_rw2Esc(piutInfo.summaryLine)}</p>${piutInfo.deletedNote ? `<p class="text-[10px] text-rose-600 mt-0.5 truncate">Dihapus: ${_rw2Esc(piutInfo.deletedNote)}</p>` : ''}`
+        : (r.keterangan ? `<p class="text-[11px] text-slate-600 mt-1 break-words">${_rw2Esc(r.keterangan)}</p>` : ''),
       itemsHtml,
       r.catatan_revisi ? `<p class="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 mt-1.5">Revisi: ${_rw2Esc(r.catatan_revisi)}</p>` : '',
       '    </div>',
@@ -2926,6 +3151,27 @@ function copyTrxText(idx) {
   const r = (_riwayatState.filteredRows || [])[idx];
   if (!r) return;
   const pel = _getTrxPelanggan(r) || '-';
+  if (_rw2IsPenerimaanPiutang(r)) {
+    const piut = _rw2ParsePiutangReceipt(r);
+    const lines = [
+      `*${pel}*`,
+      _rw2FormatWaktu(r.waktu),
+      `ID: ${r.id || '-'}`,
+      `Kategori: ${r.kategori || 'Penerimaan Piutang'}`,
+      `Metode: ${_getDisplayMethodLabel(r.metode, false) || r.metode || '-'}`,
+      `Total Diterima: *${_rw2Rp(piut.total)}*`,
+      piut.jumlahNota > 0 ? `Jumlah Nota: ${_rw2FmtInt(piut.jumlahNota)} nota${piut.jumlahPelanggan > 1 ? ` (${_rw2FmtInt(piut.jumlahPelanggan)} pelanggan)` : ''}` : '',
+      piut.ref ? `Ref: ${piut.ref}` : '',
+      piut.allocations.length > 0 && piut.allocations.length <= 10
+        ? ['Rincian:', ...piut.allocations.map((a) => `- ${a.pelanggan} [${a.id_penjualan}]: ${_rw2Rp(a.nominal)}`)].join('\n')
+        : (piut.pelSummary.length > 1
+            ? ['Ringkasan Pelanggan:', ...piut.pelSummary.slice(0, 15).map((p) => `- ${p.nama} (${_rw2FmtInt(p.jumlah_nota)} nota): ${_rw2Rp(p.total)}`)].join('\n')
+            : ''),
+      piut.deletedNote ? `Info Hapus: ${piut.deletedNote}` : ''
+    ].filter(Boolean).join('\n');
+    if (typeof clipboard === 'function') clipboard(lines, 'Ringkasan penerimaan piutang disalin!');
+    return;
+  }
   const itemList = _parseTrxDetailItems(r);
   const detailObj = _parseTrxDetailJson(r) || {};
   const billing = _rw2CalcBilling(r, itemList, detailObj);
@@ -2961,6 +3207,7 @@ function openTrxDetailModalByIdx(idx) {
   const pel = _getTrxPelanggan(r) || '-';
   const items = _parseTrxDetailItems(r);
   const detailObj = _parseTrxDetailJson(r) || {};
+  const piutInfo = _rw2IsPenerimaanPiutang(r) ? _rw2ParsePiutangReceipt(r) : null;
   const billing = _rw2CalcBilling(r, items, detailObj);
   const isDel = _rw2IsDeleted(r);
   const waktuLabel = _rw2FormatWaktu(r.waktu);
@@ -2974,26 +3221,70 @@ function openTrxDetailModalByIdx(idx) {
     ? 'text-slate-400'
     : (billing.sisa > 0 ? 'text-amber-600' : (billing.hasPiutang ? 'text-emerald-600' : 'text-slate-600'));
 
-  const itemsTable = items.length
-    ? '<div class="border border-slate-200 rounded-xl overflow-hidden"><table class="w-full text-xs"><thead class="bg-slate-50 text-[10px] uppercase text-slate-500"><tr><th class="p-2 text-left">Item</th><th class="p-2 text-right">Qty</th><th class="p-2 text-right hidden sm:table-cell">Harga</th><th class="p-2 text-right">Subtotal</th></tr></thead><tbody>' +
-      items.map((it) => {
-        const qty = _rw2ToNum(it?.qty ?? it?.jumlah) ?? 1;
-        const hargaRaw = _rw2ToNum(it?.harga ?? it?.harga_satuan ?? it?.price);
-        const subRaw = _rw2ToNum(it?.subtotal ?? it?.total);
-        const sub = subRaw !== null ? subRaw : (qty * (hargaRaw ?? 0));
-        const harga = hargaRaw !== null ? hargaRaw : (qty > 0 ? sub / qty : 0);
-        return `<tr class="border-t border-slate-100"><td class="p-2"><p class="font-bold text-slate-700">${_rw2Esc(it.nama || it.nama_barang || '-')}</p><p class="text-[10px] font-mono text-slate-400 sm:hidden">@ ${_rw2Esc(_rw2Rp(harga))}</p></td><td class="p-2 text-right font-mono">${qty}</td><td class="p-2 text-right font-mono text-slate-500 hidden sm:table-cell">${_rw2Esc(_rw2Rp(harga))}</td><td class="p-2 text-right font-mono font-bold text-slate-800">${_rw2Esc(_rw2Rp(sub))}</td></tr>`;
-      }).join('') +
-      '</tbody></table></div>'
-    : '<p class="text-xs text-slate-400">Tidak ada rincian item.</p>';
+  let itemsTable = '';
+  let billingBox = '';
+  if (piutInfo) {
+    _rw2PiutDetailState.items = piutInfo.allocations || [];
+    _rw2PiutDetailState.query = '';
+    _rw2PiutDetailState.limit = 50;
 
-  const billingBox = `<div id="rw2-det-billing-box" data-trx-id="${_rw2Esc(trxIdStr)}" class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5 text-xs">\n${_rw2BuildBillingBoxHtml(billing, needPiutangCheck)}\n</div>`;
+    const pelBox = piutInfo.pelSummary.length > 1
+      ? '<div class="border border-slate-200 rounded-xl overflow-hidden">' +
+          '<div class="bg-slate-50 px-3 py-1.5 text-[10px] font-black uppercase text-slate-500 border-b border-slate-200">Ringkasan per Pelanggan (' + _rw2FmtInt(piutInfo.pelSummary.length) + ')</div>' +
+          '<div class="max-h-40 overflow-y-auto"><table class="w-full text-xs"><thead class="bg-slate-50/80 text-[10px] uppercase text-slate-400 sticky top-0"><tr><th class="px-2.5 py-1.5 text-left">Pelanggan</th><th class="px-2.5 py-1.5 text-right">Nota</th><th class="px-2.5 py-1.5 text-right">Total</th></tr></thead><tbody>' +
+          piutInfo.pelSummary.map((p) =>
+            `<tr class="border-t border-slate-100"><td class="px-2.5 py-1.5 font-bold text-slate-700">${_rw2Esc(p.nama)}</td><td class="px-2.5 py-1.5 text-right font-mono text-slate-500">${_rw2FmtInt(p.jumlah_nota)}</td><td class="px-2.5 py-1.5 text-right font-mono font-bold text-slate-800 whitespace-nowrap tabular-nums">${_rw2Esc(_rw2Rp(p.total))}</td></tr>`
+          ).join('') +
+          '</tbody></table></div></div>'
+      : '';
+
+    const initShown = Math.min(_rw2PiutDetailState.items.length, 50);
+    const initRem = _rw2PiutDetailState.items.length - initShown;
+    const allocBox = _rw2PiutDetailState.items.length > 0
+      ? '<div class="border border-slate-200 rounded-xl overflow-hidden space-y-0">' +
+          '<div class="bg-slate-50 px-2.5 py-2 border-b border-slate-200 flex flex-wrap items-center gap-2">' +
+            '<input type="text" oninput="window._rw2FilterPiutDetail(this.value)" placeholder="Cari pelanggan atau ID TRX-..." class="flex-1 min-w-[160px] px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs outline-none focus:ring-2 focus:ring-blue-500">' +
+            `<span id="rw2-piut-count" class="text-[10px] font-bold text-slate-500 whitespace-nowrap">Menampilkan ${_rw2FmtInt(initShown)} dari ${_rw2FmtInt(_rw2PiutDetailState.items.length)} nota</span>` +
+          '</div>' +
+          '<div class="max-h-72 overflow-y-auto"><table class="w-full text-xs"><thead class="bg-slate-50 text-[10px] uppercase text-slate-500 sticky top-0"><tr><th class="px-2.5 py-1.5 text-left w-10">#</th><th class="px-2.5 py-1.5 text-left">Pelanggan / ID Nota</th><th class="px-2.5 py-1.5 text-right">Nominal</th></tr></thead>' +
+          `<tbody id="rw2-piut-tbody">${_rw2RenderPiutAllocRowsHtml(_rw2PiutDetailState.items, 50)}</tbody></table></div>` +
+          `<div class="px-2.5 py-2 bg-slate-50 border-t border-slate-200 text-center${initRem > 0 ? '' : ' hidden'}" id="rw2-piut-footer">` +
+            `<button type="button" id="rw2-piut-more-btn" onclick="window._rw2MorePiutDetail()" class="px-3 py-1.5 rounded-lg bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 text-[11px] font-bold${initRem > 0 ? '' : ' hidden'}">Tampilkan +${Math.min(100, initRem)} nota (sisa ${_rw2FmtInt(initRem)})</button>` +
+          '</div>' +
+        '</div>'
+      : `<div class="max-h-48 overflow-y-auto bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-[11px] text-slate-600 break-words">${_rw2Esc(piutInfo.rawCleaned || 'Tidak ada rincian nota.')}</div>`;
+
+    itemsTable = [pelBox, allocBox].filter(Boolean).join('\n');
+    billingBox = '<div class="bg-emerald-50/70 border border-emerald-200 rounded-xl p-3 space-y-1.5 text-xs">' +
+      `<div class="flex justify-between"><span class="text-slate-600">Total Diterima</span><span class="font-mono font-black text-emerald-700 tabular-nums">${_rw2Esc(_rw2Rp(piutInfo.total))}</span></div>` +
+      (piutInfo.jumlahNota > 0 ? `<div class="flex justify-between"><span class="text-slate-600">Jumlah Nota Dilunasi</span><span class="font-mono font-bold text-slate-800">${_rw2FmtInt(piutInfo.jumlahNota)} nota</span></div>` : '') +
+      (piutInfo.jumlahPelanggan > 0 ? `<div class="flex justify-between"><span class="text-slate-600">Jumlah Pelanggan</span><span class="font-mono font-bold text-slate-800">${_rw2FmtInt(piutInfo.jumlahPelanggan)} pelanggan</span></div>` : '') +
+      (piutInfo.ref ? `<div class="flex justify-between gap-2"><span class="text-slate-600">Referensi</span><span class="font-bold text-slate-800 truncate">${_rw2Esc(piutInfo.ref)}</span></div>` : '') +
+      '</div>';
+  } else {
+    itemsTable = items.length
+      ? '<div class="border border-slate-200 rounded-xl overflow-hidden"><table class="w-full text-xs"><thead class="bg-slate-50 text-[10px] uppercase text-slate-500"><tr><th class="p-2 text-left">Item</th><th class="p-2 text-right">Qty</th><th class="p-2 text-right hidden sm:table-cell">Harga</th><th class="p-2 text-right">Subtotal</th></tr></thead><tbody>' +
+        items.map((it) => {
+          const qty = _rw2ToNum(it?.qty ?? it?.jumlah) ?? 1;
+          const hargaRaw = _rw2ToNum(it?.harga ?? it?.harga_satuan ?? it?.price);
+          const subRaw = _rw2ToNum(it?.subtotal ?? it?.total);
+          const sub = subRaw !== null ? subRaw : (qty * (hargaRaw ?? 0));
+          const harga = hargaRaw !== null ? hargaRaw : (qty > 0 ? sub / qty : 0);
+          return `<tr class="border-t border-slate-100"><td class="p-2"><p class="font-bold text-slate-700">${_rw2Esc(it.nama || it.nama_barang || '-')}</p><p class="text-[10px] font-mono text-slate-400 sm:hidden">@ ${_rw2Esc(_rw2Rp(harga))}</p></td><td class="p-2 text-right font-mono">${qty}</td><td class="p-2 text-right font-mono text-slate-500 hidden sm:table-cell">${_rw2Esc(_rw2Rp(harga))}</td><td class="p-2 text-right font-mono font-bold text-slate-800">${_rw2Esc(_rw2Rp(sub))}</td></tr>`;
+        }).join('') +
+        '</tbody></table></div>'
+      : '<p class="text-xs text-slate-400">Tidak ada rincian item.</p>';
+
+    billingBox = `<div id="rw2-det-billing-box" data-trx-id="${_rw2Esc(trxIdStr)}" class="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5 text-xs">\n${_rw2BuildBillingBoxHtml(billing, needPiutangCheck)}\n</div>`;
+  }
 
   const html = [
     '<div class="space-y-3">',
     `  <div class="flex items-start justify-between gap-2"><div><h3 class="text-base font-black text-slate-800">${_rw2Esc(pel)}</h3><p class="text-[11px] font-mono text-slate-400">${_rw2Esc(waktuLabel)} • ID: ${_rw2Esc(r.id || '-')}</p></div><span class="px-2 py-0.5 rounded-full text-[10px] font-black ${isDel ? 'bg-rose-100 text-rose-700' : 'bg-blue-100 text-blue-700'}">${_rw2Esc(r.kategori || '-')}</span></div>`,
     `  <div class="grid grid-cols-2 gap-2 text-xs bg-slate-50 p-3 rounded-xl"><div><p class="text-[10px] font-bold uppercase text-slate-400">Masuk</p><p class="font-mono font-black text-emerald-600">${_rw2Esc(_rw2Rp(r.masuk || 0))}</p></div><div><p class="text-[10px] font-bold uppercase text-slate-400">Keluar</p><p class="font-mono font-black text-rose-600">${_rw2Esc(_rw2Rp(r.keluar || 0))}</p></div><div><p class="text-[10px] font-bold uppercase text-slate-400">Metode</p><p class="font-bold text-slate-700">${_rw2Esc(_getDisplayMethodLabel(r.metode, false) || r.metode || '-')}</p></div><div><p class="text-[10px] font-bold uppercase text-slate-400">Sisa / Piutang</p><p id="rw2-det-sisa-top" data-trx-id="${_rw2Esc(trxIdStr)}" class="font-mono font-bold ${sisaTopCls}">${sisaTopInitial}</p></div></div>`,
-    r.keterangan ? `<p class="text-xs text-slate-600"><b>Keterangan:</b> ${_rw2Esc(r.keterangan)}</p>` : '',
+    piutInfo
+      ? `<p class="text-xs text-slate-600"><b>Ringkasan:</b> ${_rw2Esc(piutInfo.summaryLine)}</p>${piutInfo.deletedNote ? `<p class="text-xs text-rose-700 bg-rose-50 border border-rose-200 p-2 rounded-lg"><b>Info Hapus:</b> ${_rw2Esc(piutInfo.deletedNote)}</p>` : ''}`
+      : (r.keterangan ? `<p class="text-xs text-slate-600"><b>Keterangan:</b> ${_rw2Esc(r.keterangan)}</p>` : ''),
     r.catatan_revisi ? `<p class="text-xs text-amber-800 bg-amber-50 border border-amber-200 p-2 rounded-lg"><b>Catatan Revisi:</b> ${_rw2Esc(r.catatan_revisi)}</p>` : '',
     itemsTable,
     billingBox,
@@ -3008,7 +3299,7 @@ function openTrxDetailModalByIdx(idx) {
   ].join('\n');
 
   if (typeof openGeneralModal === 'function') openGeneralModal(html, { title: 'Detail Transaksi' });
-  if (canFetchDb && !isDel) {
+  if (canFetchDb && !isDel && !piutInfo) {
     _rw2SyncDetailModalFromDb(r);
   }
 }
