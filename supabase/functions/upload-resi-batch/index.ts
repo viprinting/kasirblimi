@@ -823,6 +823,56 @@ Deno.serve(async (req) => {
     };
 
     // MODE GRID 2x2 (maksimal 4 resi dalam 1 request AI Vision)
+    if (mode === "extract_text_only") {
+      if (!geminiApiKey) {
+        return jsonRes({ ok: false, error: "Secret GEMINI_API_KEY belum diset di Supabase Edge Functions." }, 500);
+      }
+      const rawText = String(body.rawText || "").trim();
+      if (rawText.length < 40) {
+        return jsonRes({ ok: false, error: "rawText terlalu pendek." }, 400);
+      }
+      const textOnlyPrompt = [
+        "Anda adalah parser klasifikasi teks resi pengiriman e-commerce.",
+        "Tugas Anda HANYA memetakan/memprediksi bagian teks mana yang merupakan platform, no_resi, no_pesanan, ekspedisi, pengirim_nama, penerima_nama, dan items (nama_produk, variasi, sku, qty).",
+        "ATURAN KETAT: Salin nilai PERSIS karakter demi karakter (VERBATIM) dari TEKS MENTAH di bawah. DILARANG mengubah ejaan, memperbaiki typo, menerjemahkan, meringkas, atau mengarang teks yang tidak ada di dalam TEKS MENTAH.",
+        "Jika sebuah field tidak ada di teks mentah, isi string kosong \"\".",
+        "",
+        "TEKS MENTAH PDF:",
+        rawText.slice(0, 12000),
+      ].join("\n");
+
+      let lastErr: unknown = null;
+      for (const candidateModel of geminiModels) {
+        try {
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${candidateModel}:generateContent?key=${encodeURIComponent(geminiApiKey)}`;
+          const resp = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              contents: [{ role: "user", parts: [{ text: textOnlyPrompt }] }],
+              generationConfig: {
+                temperature: 0,
+                responseMimeType: "application/json",
+                responseSchema: RESI_SCHEMA,
+              },
+            }),
+          });
+          const data = await resp.json().catch(() => null);
+          if (!resp.ok) {
+            throw new GeminiTransientError(data?.error?.message || `Gemini HTTP ${resp.status}`, resp.status, candidateModel);
+          }
+          const txt = data?.candidates?.[0]?.content?.parts?.[0]?.text || "";
+          const rawAi = JSON.parse(txt);
+          const parsed = sanitizeParsed(rawAi, "", String(body.sha256 || ""));
+          return jsonRes({ ok: true, mode: "extract_text_only", model: candidateModel, parsed });
+        } catch (err) {
+          lastErr = err;
+          if (candidateModel === geminiModels[geminiModels.length - 1]) break;
+        }
+      }
+      return jsonRes({ ok: false, error: lastErr instanceof Error ? lastErr.message : String(lastErr) }, 502);
+    }
+
     if (mode === "extract_grid") {
       const imageBase64 = String(body.imageBase64 || "").replace(/^data:[^;]+;base64,/, "").trim();
       if (!imageBase64) return jsonRes({ ok: false, error: "imageBase64 grid wajib diisi." }, 400);

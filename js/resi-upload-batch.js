@@ -436,7 +436,7 @@
         const resiSet = new Set();
         const orderSet = new Set();
         const reResiAll = /(?:No\.?\s*Resi|Tracking\s*(?:No|ID|Number)?|AWB)\s*:?\s*([A-Z0-9][A-Z0-9\-]{7,30})/gi;
-        const reOrdAll = /(?:No\.?\s*Pesanan|Order\s*(?:ID|No|Number)?)\s*:?\s*([A-Z0-9][A-Z0-9\-]{7,30})/gi;
+        const reOrdAll = /(?:No\.?\s*Pesanan|Order\s*(?:ID|No|Number)?(?:\s*\(\d+\))?)\s*:?\s*([A-Z0-9][A-Z0-9\-]{7,30})/gi;
         let mAll;
         while ((mAll = reResiAll.exec(fullText)) !== null) {
           const val = String(mAll[1] || '').toUpperCase().replace(/[^A-Z0-9\-]/g, '');
@@ -462,7 +462,7 @@
           platform = 'LAZADA';
         }
         if (platform === 'OTHER') {
-          return { ok: false, reason: 'Platform belum dikenali dari teks PDF.' };
+          return { ok: false, fullText, reason: 'Platform belum dikenali dari teks PDF.' };
         }
 
         // 2. No. Resi & No. Pesanan
@@ -477,7 +477,7 @@
           if (mPesan && /\d/.test(mPesan[1])) noPesanan = String(mPesan[1]).toUpperCase();
         }
         if (!noResi && !noPesanan) {
-          return { ok: false, reason: 'No. Resi / No. Pesanan tidak terbaca dari teks PDF.' };
+          return { ok: false, fullText, reason: 'No. Resi / No. Pesanan tidak terbaca dari teks PDF.' };
         }
 
         // 3. Ekspedisi / Layanan Pengiriman
@@ -525,7 +525,7 @@
           break;
         }
         if (headerRowIdx < 0 || !colNameTok || !colQtyTok) {
-          return { ok: false, reason: 'Header tabel produk PDF tidak dikenali.' };
+          return { ok: false, fullText, reason: 'Header tabel produk PDF tidak dikenali.' };
         }
         const tableHeaderY = rows[headerRowIdx].y;
 
@@ -535,11 +535,11 @@
         for (let i = 0; i < tokens.length; i++) {
           const tk = tokens[i];
           if (tk.y >= tableHeaderY - 2) continue;
-          if (!recAnchor && /^(?:Penerima|Recipient|Kepada|To)\s*:/i.test(tk.norm)) recAnchor = tk;
-          if (!sndAnchor && /^(?:Pengirim|Sender|From|Penjual|Seller)\s*:/i.test(tk.norm)) sndAnchor = tk;
+          if (!recAnchor && /(?:^|\s)(?:Penerima|Recipient|Kepada|To)\s*:/i.test(tk.norm)) recAnchor = tk;
+          if (!sndAnchor && /(?:^|\s|[a-z0-9])(?:Pengirim|Rengirim|Sender|From|Penjual|Seller)\s*:/i.test(tk.norm)) sndAnchor = tk;
         }
         if (!sndAnchor) {
-          return { ok: false, reason: 'Label Pengirim tidak ditemukan di teks PDF.' };
+          return { ok: false, fullText, reason: 'Label Pengirim tidak ditemukan di teks PDF.' };
         }
 
         const addrStopRe = /^(?:(?:\+?62|08)\d{5,}|\d{9,15}\b|(?:KOTA|KAB\.?|KABUPATEN|PROV\.?|PROVINSI|KEC\.?|KECAMATAN|KEL\.?|KELURAHAN|JL\.?|JALAN|GG\.?|GANG|BLOK|RT\b|RW\b|BERAT|BATAS\s*KIRIM|NO\.?\s*PESANAN|NO\.?\s*RESI|NO\.?\s*TELP|TELP\.?|HP\b|WA\b|COD\b|OFFICE\b|HOME\b|RUMAH\b|KANTOR\b|GEDUNG\b|RUKO\b|KOMP\.?|KOMPLEK|PERUM\.?|PERUMAHAN|DESA\b|DUSUN\b|KP\.?|KAMPUNG)\b)/i;
@@ -578,7 +578,7 @@
             if (pm) pengirimTelp = pm[0];
           }
           if (i === 0) {
-            pengirimNama = rawLine.replace(/^.*?(?:Pengirim|Sender|From|Penjual|Seller)\s*:?\s*/i, '')
+            pengirimNama = rawLine.replace(/^.*?(?:Pengirim|Rengirim|Sender|From|Penjual|Seller)\s*:?\s*/i, '')
               .replace(/\s+(?:OFFICE|HOME|RUMAH|KANTOR)$/i, '')
               .replace(/\s+/g, ' ').trim();
             prevSndY = sndRows[i].y;
@@ -611,7 +611,7 @@
         }
 
         if (!pengirimNama || pengirimNama.length < 2 || /^(INDONESIA|SHOPEE|SPX|TIKTOK|TOKOPEDIA|LAZADA)$/i.test(pengirimNama)) {
-          return { ok: false, reason: 'Nama pengirim tidak terbaca yakin dari teks PDF.' };
+          return { ok: false, fullText, reason: 'Nama pengirim tidak terbaca yakin dari teks PDF.' };
         }
 
         // 6. Ekstraksi baris tabel produk berdasarkan posisi kolom X
@@ -626,13 +626,13 @@
         const colOf = (tk) => {
           if (tk.x < nameColX - 4 && /^\d{1,3}\.?$/.test(tk.norm)) return 'num';
           for (let c = colDefs.length - 1; c >= 0; c--) {
-            const tol = colDefs[c].key === 'qty' ? 14 : 8;
+            const tol = colDefs[c].key === 'qty' ? 24 : 10;
             if (tk.x >= colDefs[c].x - tol) return colDefs[c].key;
           }
           return 'name';
         };
 
-        const tableEndRe = /^(?:Pesan|Catatan|Note|Notes|Total\s*Qty|Total\s*Item|Total\s*Barang|Total\s*:|Subtotal|Pembayaran|COD\b|Order\s*ID|No\.?\s*Pesanan|No\.?\s*Resi)/i;
+        const tableEndRe = /^(?:Pesan|Catatan|Note|Notes|Qty\s*Total|Total\s*Qty|Total\s*Item|Total\s*Barang|Total\s*:|Subtotal|Pembayaran|COD\b|Order\s*ID|No\.?\s*Pesanan|No\.?\s*Resi|tokopedia\b)/i;
         const parsedItems = [];
         let curItem = null;
         let catatan = '';
@@ -708,11 +708,11 @@
         }
 
         if (!parsedItems.length) {
-          return { ok: false, reason: 'Baris produk tidak terbaca dari teks PDF.' };
+          return { ok: false, fullText, reason: 'Baris produk tidak terbaca dari teks PDF.' };
         }
         const invalidItem = parsedItems.find((x) => !x.nama_produk || x.nama_produk.length < 3 || !x.hasQty || x.qty < 1 || x.qty > 9999);
         if (invalidItem) {
-          return { ok: false, reason: 'Nama produk/qty pada teks PDF belum lengkap — dialihkan ke AI.' };
+          return { ok: false, fullText, reason: 'Nama produk/qty pada teks PDF belum lengkap — dialihkan ke AI.' };
         }
 
         const cleanItems = parsedItems.map((x) => ({
@@ -762,6 +762,54 @@
     const next = _ubState.pdfRenderChain.then(run, run);
     _ubState.pdfRenderChain = next.catch(() => {});
     return next;
+  }
+
+  function _ubNormMatch(s) {
+    return String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  }
+
+  async function _ubTryAiTextMapping(it, fullText) {
+    const raw = String(fullText || '').trim();
+    if (!raw || raw.replace(/\s+/g, '').length < 60) return { ok: false, reason: 'Teks terlalu pendek.' };
+    if (typeof supabaseClient === 'undefined' || !supabaseClient) return { ok: false, reason: 'Supabase client belum siap.' };
+
+    const { data, error } = await supabaseClient.functions.invoke(EDGE_FN_NAME, {
+      body: { mode: 'extract_text_only', rawText: raw, sha256: it.sha256 || '' },
+    });
+    if (error || !data || !data.ok || !data.parsed) {
+      return { ok: false, reason: (data && data.error) || (error && error.message) || 'AI Text gagal.' };
+    }
+
+    const p = data.parsed;
+    const rawNorm = _ubNormMatch(raw);
+
+    const mustExist = [p.no_resi, p.no_pesanan, p.pengirim_nama].filter((v) => String(v || '').trim().length >= 3);
+    for (const v of mustExist) {
+      if (!rawNorm.includes(_ubNormMatch(v))) {
+        return { ok: false, reason: 'Hasil AI Text tidak persis cocok dengan teks asli PDF - dialihkan ke AI Vision.' };
+      }
+    }
+    const items = Array.isArray(p.items) ? p.items : [];
+    if (!items.length) return { ok: false, reason: 'Item kosong dari AI Text.' };
+    for (const x of items) {
+      const nm = String(x.nama_produk || x.name || '').trim();
+      if (nm.length < 3) return { ok: false, reason: 'Nama produk AI Text terlalu pendek.' };
+      const probe = _ubNormMatch(nm).slice(0, 18);
+      if (probe.length >= 6 && !rawNorm.includes(probe)) {
+        return { ok: false, reason: 'Nama produk AI Text berubah dari teks asli PDF - dialihkan ke AI Vision.' };
+      }
+    }
+
+    const hashSeed = [
+      'pdf-text-ai-v1',
+      p.platform || '',
+      p.no_pesanan || '',
+      p.no_resi || '',
+      p.pengirim_nama || '',
+      items.map((x) => (x.nama_produk || '') + ':' + (x.variasi || '') + ':' + (x.qty || 1)).join('|'),
+    ].join('||');
+    const sha256 = await _ubComputeSha256Bytes(new TextEncoder().encode(hashSeed).buffer);
+    return { ok: true, sha256, qrHint: p.no_resi || '', parsed: p };
   }
 
   async function _ubPrepareItemMedia(item) {
@@ -1716,6 +1764,20 @@
               it.parseSource = 'pdf_text';
               pdfParsedOk.push(it);
               continue;
+            }
+            if (pRes && pRes.fullText && !pRes.forceSingleAi) {
+              it.message = 'Memetakan teks PDF via AI Text (tanpa ubah teks)...';
+              _ubScheduleRender();
+              const tRes = await _ubTryAiTextMapping(it, pRes.fullText);
+              if (tRes && tRes.ok && tRes.parsed) {
+                it.parsed = tRes.parsed;
+                it.sha256 = tRes.sha256 || '';
+                it.qrHint = tRes.qrHint || '';
+                it.saveMimeType = 'application/pdf';
+                it.parseSource = 'pdf_text';
+                pdfParsedOk.push(it);
+                continue;
+              }
             }
             it.pdfTextFailed = true;
             if (pRes && pRes.forceSingleAi) it.forceSingleAi = true;
