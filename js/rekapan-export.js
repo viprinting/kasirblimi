@@ -399,7 +399,8 @@ function getProcessedRekapanRows(rowsOverride = null, options = {}) {
     const tokoKode = String(trx.toko_kode ?? detail?.toko_kode ?? shopTrx?.kode ?? '').trim();
     const tokoNama = String(trx.toko_nama ?? detail?.toko_nama ?? shopTrx?.label_tampil ?? '').trim();
     const diskonTrx = Number(trx.diskon ?? detail?.diskon ?? 0);
-    const sisaTrx = Number(detail?.sisa ?? 0);
+    const sisaTrxRaw = detail?.sisa ?? detail?.sisa_piutang ?? detail?.sisaPiutang ?? detail?.sisa_tagihan ?? trx.sisa_piutang ?? trx.sisa ?? 0;
+    const sisaTrx = Number.isFinite(Number(sisaTrxRaw)) ? Number(sisaTrxRaw) : 0;
     const trxInvoice = String(detail?.invoice ?? detail?.no_invoice ?? trx.invoice ?? '').trim();
 
     if (items.length > 0) {
@@ -1773,7 +1774,7 @@ function _rxEvalPiutangRowPaid(p) {
 
   if (sisaVal === null) {
     const totalCand = p.total ?? p.total_tagihan ?? p.total_piutang ?? p.nominal ?? p.jumlah_piutang ?? p.jumlah;
-    const bayarCand = p.terbayar ?? p.sudah_dibayar ?? p.dibayar ?? p.total_bayar ?? p.jumlah_bayar;
+    const bayarCand = p.dp ?? p.terbayar ?? p.sudah_dibayar ?? p.dibayar ?? p.total_bayar ?? p.jumlah_bayar;
     if (totalCand !== undefined && totalCand !== null && totalCand !== '' &&
         bayarCand !== undefined && bayarCand !== null && bayarCand !== '') {
       const t = Number(totalCand);
@@ -1784,14 +1785,15 @@ function _rxEvalPiutangRowPaid(p) {
     }
   }
 
-  if (hasLunas) return true;
+  if (/BATAL|DIHAPUS|CANCEL/.test(statusStr)) return null;
   if (sisaVal !== null) return sisaVal <= 0;
   if (hasBelum) return false;
+  if (hasLunas) return true;
   return null;
 }
 
 function _rxExtractPiutangTrxIds(p) {
-  const keys = ['trx_id', 'id_transaksi', 'transaksi_id', 'id_trx', 'ref_id', 'referensi'];
+  const keys = ['id_penjualan', 'trx_id', 'id_transaksi', 'transaksi_id', 'id_trx', 'ref_id', 'referensi'];
   const out = [];
   for (const k of keys) {
     const v = p[k];
@@ -1803,7 +1805,7 @@ function _rxExtractPiutangTrxIds(p) {
     out.push(p.id.trim().toUpperCase());
   }
   if (p.detail && typeof p.detail === 'object') {
-    for (const k of ['trx_id', 'id_transaksi', 'transaksi_id']) {
+    for (const k of ['id_penjualan', 'trx_id', 'id_transaksi', 'transaksi_id']) {
       const v = p.detail[k];
       if (v !== undefined && v !== null && String(v).trim() !== '') {
         out.push(String(v).trim().toUpperCase());
@@ -1813,35 +1815,47 @@ function _rxExtractPiutangTrxIds(p) {
   return Array.from(new Set(out));
 }
 
-async function _rxFetchAllTableSafe(tableName, selectCols) {
-  if (typeof supabaseClient === 'undefined' || !supabaseClient) return [];
+async function _rxFetchAllTableSafe(tableName, selectCols, opts = null) {
+  if (typeof supabaseClient === 'undefined' || !supabaseClient) {
+    if (opts && typeof opts === 'object') opts.failed = true;
+    return [];
+  }
   const pageSize = 1000;
-  const loadWithSelect = async (cols) => {
+  const orderCol = (opts && opts.orderCol) ? String(opts.orderCol) : '';
+  const loadWithSelect = async (cols, useOrderCol) => {
     const rows = [];
     let from = 0;
     while (true) {
-      const { data, error } = await supabaseClient
-        .from(tableName)
-        .select(cols)
-        .range(from, from + pageSize - 1);
-      if (error) throw error;
+      let query = supabaseClient.from(tableName).select(cols);
+      if (useOrderCol) query = query.order(useOrderCol, { ascending: true });
+      const { data, error } = await query.range(from, from + pageSize - 1);
+      if (error) {
+        if (rows.length > 0 && (error.code === 'PGRST103' || /requested range not satisfiable/i.test(String(error.message || '')))) {
+          break;
+        }
+        throw error;
+      }
       if (!Array.isArray(data) || data.length === 0) break;
       rows.push(...data);
-      if (data.length < pageSize) break;
-      from += pageSize;
+      from += data.length;
+      if (from >= 200000) break;
     }
     return rows;
   };
-  try {
-    return await loadWithSelect(selectCols);
-  } catch (_) {
+  const attempts = [[selectCols, orderCol]];
+  if (selectCols !== '*') attempts.push(['*', orderCol]);
+  if (orderCol) attempts.push(['*', '']);
+  let lastErr = null;
+  for (const [cols, ord] of attempts) {
     try {
-      return await loadWithSelect('*');
-    } catch (err2) {
-      console.warn(`[rekapan-export] Gagal membaca tabel ${tableName}:`, err2);
-      return [];
+      return await loadWithSelect(cols, ord);
+    } catch (err) {
+      lastErr = err;
     }
   }
+  console.warn(`[rekapan-export] Gagal membaca tabel ${tableName}:`, lastErr);
+  if (opts && typeof opts === 'object') opts.failed = true;
+  return [];
 }
 
 async function _rxLoadGasLookupMaps() {
@@ -1881,10 +1895,11 @@ async function _rxLoadGasLookupMaps() {
     registerPiutangRows(window.piutangList);
   }
 
+  const piutangFetchOpts = { orderCol: 'id_penjualan', failed: false };
   const [stokRows, pelangganRows, piutangRows] = await Promise.all([
     _rxFetchAllTableSafe('stok', 'id, nama_barang, kategori, harga_jual_reseller'),
     _rxFetchAllTableSafe('pelanggan', 'id, nama, warna, is_toko, kode_toko'),
-    _rxFetchAllTableSafe('piutang', '*')
+    _rxFetchAllTableSafe('piutang', '*', piutangFetchOpts)
   ]);
 
   stokRows.forEach((s) => {
@@ -1910,7 +1925,7 @@ async function _rxLoadGasLookupMaps() {
     registerPiutangRows(piutangRows);
   }
 
-  return { stokById, stokByName, warnaByName, piutangPaidMap };
+  return { stokById, stokByName, warnaByName, piutangPaidMap, piutangLoadFailed: Boolean(piutangFetchOpts.failed) };
 }
 
 function _rxResolveWarnaPelanggan(namaPelanggan, warnaByName, fallbackRowWarna) {
@@ -2097,7 +2112,10 @@ async function kirimRekapanKeSpreadsheet() {
   let payload = null;
   if (typeof showLoading === 'function') showLoading('Menyiapkan & mengirim data ke Spreadsheet...');
   try {
-    const { stokById, stokByName, warnaByName, piutangPaidMap } = await _rxLoadGasLookupMaps();
+    const { stokById, stokByName, warnaByName, piutangPaidMap, piutangLoadFailed } = await _rxLoadGasLookupMaps();
+    if (piutangLoadFailed) {
+      throw new Error('Gagal membaca tabel piutang dari Supabase. Pengiriman dibatalkan agar status belum lunas tidak terkirim sebagai Lunas.');
+    }
 
     const dailyOmsetMap = new Map();
     previewEntries.forEach((entry) => {
