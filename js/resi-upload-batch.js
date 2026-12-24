@@ -790,7 +790,8 @@
       const { data, error } = await supabaseClient
         .from('resi_import_log')
         .select('id, platform, no_pesanan, no_resi, status, transaksi_id, storage_sha256')
-        .in('storage_sha256', clean);
+        .in('storage_sha256', clean)
+        .neq('status', 'CANCELLED');
       if (!error && Array.isArray(data)) {
         data.forEach((row) => {
           if (row && row.storage_sha256) map.set(String(row.storage_sha256).toLowerCase(), row);

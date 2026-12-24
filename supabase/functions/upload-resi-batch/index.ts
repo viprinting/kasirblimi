@@ -308,7 +308,18 @@ async function findExistingResi(
       .eq("storage_sha256", opts.sha256)
       .limit(1)
       .maybeSingle();
-    if (data) return { reason: "DUPLICATE_FILE", existing: data };
+    if (data) {
+      if (String((data as Record<string, unknown>).status || "").toUpperCase() === "CANCELLED") {
+        // Hapus otomatis baris CANCELLED lama beserta item anaknya agar tidak bentrok UNIQUE saat insert
+        const cancelId = (data as Record<string, unknown>).id;
+        if (cancelId !== undefined && cancelId !== null) {
+          try { await supabase.from("resi_import_items").delete().eq("resi_log_id", cancelId); } catch (_) {}
+          try { await supabase.from("resi_import_log").delete().eq("id", cancelId); } catch (_) {}
+        }
+      } else {
+        return { reason: "DUPLICATE_FILE", existing: data };
+      }
+    }
   }
 
   if (opts.noResi) {
@@ -318,7 +329,18 @@ async function findExistingResi(
       .eq("no_resi", opts.noResi)
       .limit(1)
       .maybeSingle();
-    if (data) return { reason: "DUPLICATE_RESI", existing: data };
+    if (data) {
+      if (String((data as Record<string, unknown>).status || "").toUpperCase() === "CANCELLED") {
+        // Hapus otomatis baris CANCELLED lama beserta item anaknya agar tidak bentrok UNIQUE saat insert
+        const cancelId = (data as Record<string, unknown>).id;
+        if (cancelId !== undefined && cancelId !== null) {
+          try { await supabase.from("resi_import_items").delete().eq("resi_log_id", cancelId); } catch (_) {}
+          try { await supabase.from("resi_import_log").delete().eq("id", cancelId); } catch (_) {}
+        }
+      } else {
+        return { reason: "DUPLICATE_RESI", existing: data };
+      }
+    }
   }
 
   if (opts.platform && opts.noPesanan) {
@@ -329,7 +351,18 @@ async function findExistingResi(
       .eq("no_pesanan", opts.noPesanan)
       .limit(1)
       .maybeSingle();
-    if (data) return { reason: "DUPLICATE_RESI", existing: data };
+    if (data) {
+      if (String((data as Record<string, unknown>).status || "").toUpperCase() === "CANCELLED") {
+        // Hapus otomatis baris CANCELLED lama beserta item anaknya agar tidak bentrok UNIQUE saat insert
+        const cancelId = (data as Record<string, unknown>).id;
+        if (cancelId !== undefined && cancelId !== null) {
+          try { await supabase.from("resi_import_items").delete().eq("resi_log_id", cancelId); } catch (_) {}
+          try { await supabase.from("resi_import_log").delete().eq("id", cancelId); } catch (_) {}
+        }
+      } else {
+        return { reason: "DUPLICATE_RESI", existing: data };
+      }
+    }
   }
 
   return null;
@@ -1019,3 +1052,4 @@ Deno.serve(async (req) => {
     return jsonRes({ ok: false, error: msg }, 500);
   }
 });
+// ignoreCancelledResi: patched 20261224-141912
