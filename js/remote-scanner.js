@@ -349,7 +349,7 @@
     _rs.role = role;
     try { localStorage.setItem(LS_CODE, cleanPair); } catch (_) {}
     if (role === 'receiver') {
-      try { localStorage.setItem(LS_ROLE, 'receiver'); } catch (_) {}
+      try { localStorage.setItem(LS_ROLE, role === 'scanner' ? 'scanner' : 'receiver'); } catch (_) {}
     }
 
     const chName = 'kasir-remote-scan-' + cleanPair;
@@ -1236,8 +1236,8 @@
     // Auto-reconnect hanya untuk peran laptop (receiver)
     let savedRole = '';
     try { savedRole = localStorage.getItem(LS_ROLE) || ''; } catch (_) {}
-    if (!pairParam && savedRole === 'receiver' && _rs.code.length >= 4) {
-      setTimeout(() => { _rsConnectChannel('receiver', _rs.code); }, 700);
+    if (!pairParam && (savedRole === 'receiver' || savedRole === 'scanner') && _rs.code.length >= 4) {
+      setTimeout(() => { _rsConnectChannel(savedRole, _rs.code); }, 700);
     }
 
     if (pairParam.length >= 4) {
@@ -1268,7 +1268,16 @@
   window.syncRemoteScannerBarUI = _rsSyncAllUI;
 
   if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', _rsInit);
+    window.addEventListener('online', () => {
+    try {
+      const savedRole = localStorage.getItem(LS_ROLE) || '';
+      const savedCode = _rsNormPair(localStorage.getItem(LS_CODE) || '');
+      if ((savedRole === 'receiver' || savedRole === 'scanner') && savedCode.length >= 4 && !_rs.channel) {
+        _rsConnectChannel(savedRole, savedCode);
+      }
+    } catch (_) {}
+  });
+  document.addEventListener('DOMContentLoaded', _rsInit);
   } else {
     _rsInit();
   }
