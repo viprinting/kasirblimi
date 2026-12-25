@@ -32,14 +32,14 @@
     {
       id: 'scan_resi',
       chip: 'Scan Resi',
-      keywords: ['scan resi', 'barcode', 'qr', 'resi pending', 'resi manual', 'alias produk', '1d', '2d', 'kamera', 'scanner'],
-      phrases: ['scan resi', 'resi pending', 'resi manual', 'alias produk', 'konfirmasi produk'],
+      keywords: ['scan resi', 'barcode', 'qr', 'resi pending', 'non pending', 'alias produk', '1d', '2d', 'kamera', 'scanner'],
+      phrases: ['scan resi', 'resi pending', 'non pending', 'alias produk', 'konfirmasi produk'],
       answer:
-        '**Cara Scan Resi E-Commerce & Resi Manual:**\n' +
-        '1. Buka form **Penjualan**, lalu gunakan bar **Scan QR / Barcode / Cek Pending E-Commerce**.\n' +
+        '**Cara Scan Resi E-Commerce (Pending & Non-Pending):**\n' +
+        '1. Buka form **Penjualan**, lalu tekan tombol **Kamera** atau **2 Perangkat** pada bar **Scan QR / Barcode / Cek Pending E-Commerce** (input ketik manual sudah dinonaktifkan).\n' +
         '2. Kamera bawaan membaca kode **2D** (QR, Data Matrix, PDF417, Aztec) dan bisa dialihkan ke mode **1D** (`CODE_128`, `EAN_13`, `CODE_39`, dll.).\n' +
         '3. Jika resi ditemukan di pending, periksa item di modal **Konfirmasi Produk Resi Pending** (pilih pelanggan & simpan alias produk bila perlu), lalu muat ke form **Penjualan** dan simpan.\n' +
-        '4. Jika resi belum ada di daftar pending dan bukan duplikat, pilih opsi **Gunakan Resi Manual**.'
+        '4. Jika resi belum ada di daftar pending dan bukan duplikat, pilih **Platform** lalu tekan **Lampirkan Hasil Scan** (kode resi dikunci dari hasil scan tanpa input manual).'
     },
     {
       id: 'upload_batch',

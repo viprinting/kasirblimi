@@ -232,7 +232,7 @@
           no_pesanan: '',
           no_resi: cleanCode,
           platform: 'MANUAL',
-          shop_label: 'Manual (Belum di Pending)'
+          shop_label: 'Non-Pending (Hasil Scan)'
         }
       };
     }
@@ -505,9 +505,9 @@
         is_manual: isManualResi,
         status: 'queued',
         position: _rs.queue.length,
-        message: (isManualResi ? 'Manual masuk antrean laptop (#' : 'Masuk antrean laptop (#') + _rs.queue.length + ').'
+        message: (isManualResi ? 'Non-pending masuk antrean laptop (#' : 'Masuk antrean laptop (#') + _rs.queue.length + ').'
       });
-      _rsToast('info', (isManualResi ? 'Scan resi manual HP masuk antrean (#' : 'Scan HP masuk antrean (#') + _rs.queue.length + '): ' + (noResi || noPesanan || code), 3200);
+      _rsToast('info', (isManualResi ? 'Scan non-pending HP masuk antrean (#' : 'Scan HP masuk antrean (#') + _rs.queue.length + '): ' + (noResi || noPesanan || code), 3200);
       return;
     }
 
@@ -516,9 +516,9 @@
       code,
       is_manual: isManualResi,
       status: 'opened',
-      message: isManualResi ? 'Dibuka di laptop (Manual / Belum di Pending).' : 'Langsung dibuka di laptop.'
+      message: isManualResi ? 'Dibuka di laptop (Belum di Pending).' : 'Langsung dibuka di laptop.'
     });
-    _rsToast(isManualResi ? 'warning' : 'success', (isManualResi ? 'Scan resi manual dari HP: ' : 'Scan diterima dari HP: ') + (noResi || noPesanan || code), 2500);
+    _rsToast(isManualResi ? 'warning' : 'success', (isManualResi ? 'Scan non-pending dari HP: ' : 'Scan diterima dari HP: ') + (noResi || noPesanan || code), 2500);
     const opened = await _rsOpenOnLaptop(code);
     if (!opened) {
       await _rsSendAck({
@@ -574,16 +574,16 @@
     const logItem = _rs.hpLogs.find((x) => x.msg_id === ack.msg_id);
     if (ack.status === 'opened') {
       if (ack.is_manual) {
-        if (logItem) { logItem.status = 'warning'; logItem.title = 'Manual \u2022 Dibuka di laptop'; }
-        _rsSetHpBanner('warn', 'Dibuka di Laptop (Manual)', ack.code);
+        if (logItem) { logItem.status = 'warning'; logItem.title = 'Non-Pending \u2022 Dibuka di laptop'; }
+        _rsSetHpBanner('warn', 'Dibuka di Laptop (Non-Pending)', ack.code);
       } else {
         if (logItem) { logItem.status = 'opened'; logItem.title = 'Dibuka di laptop'; }
         _rsSetHpBanner('ok', 'Dibuka di Laptop', ack.code);
       }
     } else if (ack.status === 'queued') {
       if (ack.is_manual) {
-        if (logItem) { logItem.status = 'warning'; logItem.title = 'Manual \u2022 Antrean laptop #' + (ack.position || '?'); }
-        _rsSetHpBanner('warn', 'Manual Masuk Antrean Laptop #' + (ack.position || '?'), ack.code);
+        if (logItem) { logItem.status = 'warning'; logItem.title = 'Non-Pending \u2022 Antrean laptop #' + (ack.position || '?'); }
+        _rsSetHpBanner('warn', 'Non-Pending Masuk Antrean Laptop #' + (ack.position || '?'), ack.code);
       } else {
         if (logItem) { logItem.status = 'queued'; logItem.title = 'Antrean laptop #' + (ack.position || '?'); }
         _rsSetHpBanner('ok', 'Masuk Antrean Laptop #' + (ack.position || '?'), ack.code);
@@ -696,8 +696,8 @@
       _rsFeedback(isManualResi ? 'warning' : 'sent');
       const disp = (resi.no_resi ? resi.no_resi + ' / ' : '') + (resi.no_pesanan || cleanCode);
       if (isManualResi) {
-        _rsSetHpBanner('warn', 'Terkirim ke Laptop (Manual / Belum di Pending)', disp);
-        _rsPushHpLog({ msg_id: msgId, code: resi.no_resi || resi.no_pesanan || cleanCode, status: 'warning', title: 'Manual \u2022 Terkirim (menunggu konfirmasi laptop)', detail: 'Belum di pending' });
+        _rsSetHpBanner('warn', 'Terkirim ke Laptop (Non-Pending)', disp);
+        _rsPushHpLog({ msg_id: msgId, code: resi.no_resi || resi.no_pesanan || cleanCode, status: 'warning', title: 'Non-Pending \u2022 Terkirim (menunggu konfirmasi laptop)', detail: 'Belum di pending' });
       } else {
         _rsSetHpBanner('ok', 'Terkirim ke Laptop', disp);
         _rsPushHpLog({ msg_id: msgId, code: resi.no_resi || resi.no_pesanan || cleanCode, status: 'sent', title: 'Terkirim (menunggu konfirmasi laptop)', detail: resi.shop_label || resi.platform || '' });
@@ -705,9 +705,9 @@
 
       const timer = setTimeout(() => {
         _rs.pendingAcks.delete(msgId);
-        const lg = _rs.hpLogs.find((x) => x.msg_id === msgId && (x.status === 'sent' || (isManualResi && x.title === 'Manual \u2022 Terkirim (menunggu konfirmasi laptop)')));
+        const lg = _rs.hpLogs.find((x) => x.msg_id === msgId && (x.status === 'sent' || (isManualResi && x.title === 'Non-Pending \u2022 Terkirim (menunggu konfirmasi laptop)')));
         if (lg) {
-          lg.title = isManualResi ? 'Manual \u2022 Terkirim (cek layar laptop)' : 'Terkirim (cek layar laptop)';
+          lg.title = isManualResi ? 'Non-Pending \u2022 Terkirim (cek layar laptop)' : 'Terkirim (cek layar laptop)';
           _rsRenderHpLogs();
         }
       }, ACK_TIMEOUT_MS);
@@ -831,7 +831,7 @@
       await _rsStopHpCamera();
       const msg = /permission|notallowed/i.test(String(err))
         ? 'Izin kamera ditolak. Aktifkan izin kamera browser.'
-        : 'Kamera gagal dibuka. Gunakan input manual di bawah.';
+        : 'Kamera gagal dibuka. Izinkan akses kamera lalu coba lagi.';
       _rsSetHpCameraView(true, msg);
       _rsSetHpBanner('err', 'Kamera Gagal Aktif', msg);
     } finally {
@@ -927,7 +927,7 @@
         '        <div class="w-10 h-10 rounded-xl bg-white/15 flex items-center justify-center shrink-0"><i data-lucide="scan-line" class="w-5 h-5"></i></div>',
         '        <div>',
         '          <p class="text-sm font-black">Jadikan HP sebagai Scanner</p>',
-        '          <p class="text-[11px] text-cyan-50">Kamera jeda otomatis tiap 1 scan; duplikat ditolak, non-pending dikirim manual.</p>',
+        '          <p class="text-[11px] text-cyan-50">Kamera jeda otomatis tiap 1 scan; duplikat ditolak, non-pending tetap dikirim.</p>',
         '        </div>',
         '      </button>',
         '      <button type="button" id="rs-btn-disconnect" onclick="window._rsActionDisconnect()" class="hidden w-full py-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold">Putuskan Koneksi 2 Perangkat</button>',
@@ -976,10 +976,7 @@
         '    <button type="button" id="rs-btn-mode-2d" onclick="window._rsActionSwitchMode(\'2d\')" class="flex-1 py-2 rounded-xl text-xs font-black bg-cyan-500 text-slate-950">QR / Kode 2D</button>',
         '  </div>',
         '  <div class="flex gap-2">',
-        '    <input type="text" id="rs-hp-manual-input" autocomplete="off" enterkeyhint="send" placeholder="Atau ketik no. resi / pesanan..."',
-        '      onkeydown="if(event.key === \'Enter\'){ event.preventDefault(); window._rsActionManualSend(); }"',
-        '      class="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs font-mono font-bold uppercase text-white outline-none focus:ring-2 focus:ring-cyan-500">',
-        '    <button type="button" onclick="window._rsActionManualSend()" class="px-3.5 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-black shrink-0">Kirim</button>',
+    '    <p class="w-full text-[11px] text-slate-300 text-center">Input manual dinonaktifkan \u2022 gunakan kamera untuk scan resi (termasuk non-pending).</p>',
         '  </div>',
         '  <div class="space-y-1.5 pt-1">',
         '    <div class="flex items-center justify-between">',
@@ -1018,7 +1015,7 @@
       '  <p class="text-[11px] font-black text-cyan-300">Antrean Scan HP (' + _rs.queue.length + ')</p>',
       '  <button type="button" onclick="window.clearRemoteScanQueue()" class="text-[10px] text-slate-400 hover:text-rose-300">Bersihkan</button>',
       '</div>',
-      '<p class="text-[11px] font-mono text-white truncate">Berikutnya: ' + _rsEsc(next.no_resi || next.no_pesanan || next.code) + (next.is_manual ? ' <span class="text-amber-300 font-sans font-bold">[MANUAL]</span>' : '') + '</p>',
+      '<p class="text-[11px] font-mono text-white truncate">Berikutnya: ' + _rsEsc(next.no_resi || next.no_pesanan || next.code) + (next.is_manual ? ' <span class="text-amber-300 font-sans font-bold">[NON-PENDING]</span>' : '') + '</p>',
       '<button type="button" onclick="window.processNextQueuedRemoteScan()" class="w-full py-1.5 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-black">Proses Berikutnya</button>'
     ].join('');
   }
@@ -1190,6 +1187,8 @@
   };
 
   window._rsActionManualSend = async function () {
+    if (typeof _rsToast === 'function') _rsToast('warning', 'Input manual resi dinonaktifkan. Gunakan kamera untuk scan.');
+    return;
     const el = document.getElementById('rs-hp-manual-input');
     const val = el ? el.value : '';
     if (!String(val || '').trim()) return;

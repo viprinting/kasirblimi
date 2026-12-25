@@ -380,7 +380,7 @@ function renderFormPenjualan(options = {}) {
     _buildOrderTypeRadiosHTML(),
     '        <div class="space-y-1.5">',
     '          <label for="pj-catatan" class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500">Catatan / Keterangan Tambahan (Opsional)</label>',
-    `          <input type="text" id="pj-catatan" value="${escapeAttr(editKeterangan)}" placeholder="Mis. deadline, ukuran, atau no. pesanan..." class="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500">`,
+    `          <input type="text" id="pj-catatan" value="${escapeAttr(editKeterangan)}" placeholder="Mis. deadline, ukuran, atau catatan lainnya..." class="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500">`,
     '        </div>',
     '      </div>',
     '    </div>',

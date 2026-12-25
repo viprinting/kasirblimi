@@ -245,8 +245,8 @@ function mountResiScanBar() {
           '<div class="p-3 rounded-xl bg-amber-50 border border-amber-300 flex flex-wrap items-center justify-between gap-2">',
           '  <div class="min-w-0">',
           '    <p class="text-xs font-black text-amber-900 flex items-center gap-1.5">',
-          '      <i data-lucide="file-pen-line" class="w-4 h-4 shrink-0"></i>',
-          '      <span class="truncate">Resi Manual: ' + _resiEsc(manualDisplayCode) + '</span>',
+          '      <i data-lucide="scan-line" class="w-4 h-4 shrink-0"></i>',
+          '      <span class="truncate">Resi Hasil Scan (Belum di Pending): ' + _resiEsc(manualDisplayCode) + '</span>',
           '    </p>',
           '    <p class="text-[11px] text-amber-800 mt-0.5">' + _resiEsc(active.shop_label || active.platform || 'ECOM') + ' \u2022 Belum di daftar pending; akan dicatat ke keterangan &amp; referensi transaksi.</p>',
           '  </div>',
@@ -292,13 +292,11 @@ function mountResiScanBar() {
     '  <div class="flex gap-2">',
     '    <div class="relative flex-1 min-w-0">',
     '      <i data-lucide="qr-code" class="absolute left-3 top-2.5 w-4 h-4 text-slate-400"></i>',
-    '      <input type="text" id="resi-scan-input" autocomplete="off" enterkeyhint="search"',
-    '        placeholder="Scan QR / Barcode 1D resi atau ketik no. pesanan + Enter..."',
-    '        onkeydown="if(event.key === \'Enter\'){ event.preventDefault(); lookupAndPromptResi(this.value); }"',
-    '        class="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm font-mono font-bold uppercase text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500">',
+    '      <input type="text" id="resi-scan-input" readonly tabindex="-1" autocomplete="off"',
+    '        placeholder="Gunakan tombol Kamera atau 2 Perangkat untuk scan resi..."',
+    '        class="w-full pl-9 pr-3 py-2 bg-slate-100 border border-slate-200 rounded-xl text-xs sm:text-sm font-mono font-bold uppercase text-slate-500 outline-none cursor-default select-none">',
     '    </div>',
-    '    <button type="button" onclick="lookupAndPromptResi(document.getElementById(\'resi-scan-input\')?.value)" class="px-3 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shrink-0">Cek</button>',
-    '    <button type="button" onclick="bukaScannerResi()" title="Scan QR Code / Barcode 1D dengan Kamera" class="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold flex items-center gap-1 shrink-0">',
+    '    <button type="button" onclick="bukaScannerResi()" title="Scan QR Code / Barcode 1D dengan Kamera" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold flex items-center gap-1 shrink-0">',
     '      <i data-lucide="camera" class="w-4 h-4"></i>',
     '      <span class="hidden sm:inline">Kamera</span>',
     '    </button>',
@@ -404,7 +402,7 @@ function applyManualResiToForm(input = {}) {
     no_pesanan: noPesanan || '',
     no_resi: noResi || '',
     platform: platform,
-    shop_label: platform + ' (Manual)',
+    shop_label: platform + ' (Non-Pending)',
     account_type: 'MANUAL',
     toko_kode: (typeof activeShopConfig !== 'undefined' && activeShopConfig && activeShopConfig.kode) || null,
     note_tag: noteTag
@@ -416,7 +414,7 @@ function applyManualResiToForm(input = {}) {
   const labelCode = (noPesanan && noResi && noPesanan !== noResi)
     ? noPesanan + ' / ' + noResi
     : (noResi || noPesanan);
-  _resiToast('success', 'Resi manual ' + labelCode + ' dipasang. Lengkapi pelanggan & item lalu simpan.', 4000);
+  _resiToast('success', 'Resi hasil scan ' + labelCode + ' dipasang. Lengkapi pelanggan & item lalu simpan.', 4000);
   return true;
 }
 
@@ -800,12 +798,12 @@ async function lookupAndPromptResi(rawCode) {
       }
 
       if (window.Swal) {
-        const manualChoice = await window.Swal.fire({
+        const scanChoice = await window.Swal.fire({
           icon: 'info',
           title: 'Resi Belum Ada di Daftar Pending',
           html: [
             '<div class="text-left space-y-2.5 text-xs">',
-            '  <p class="text-slate-600">Kode <b class="font-mono text-slate-900">' + _resiEsc(cleanCode) + '</b> belum ditemukan di daftar pending. Anda tetap bisa melampirkan resi ini ke form Penjualan secara manual.</p>',
+            '  <p class="text-slate-600">Kode hasil scan <b class="font-mono text-slate-900">' + _resiEsc(cleanCode) + '</b> belum ditemukan di daftar pending. Pilih platform untuk langsung melampirkan hasil scan ini ke form Penjualan.</p>',
             '  <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2">',
             '    <div>',
             '      <label for="swal-manual-resi-platform" class="block text-[10px] font-bold uppercase text-amber-800 mb-1">Platform</label>',
@@ -817,68 +815,37 @@ async function lookupAndPromptResi(rawCode) {
             '        <option value="ECOM">LAINNYA / ECOM</option>',
             '      </select>',
             '    </div>',
-            '    <div>',
-            '      <label for="swal-manual-resi-code" class="block text-[10px] font-bold uppercase text-amber-800 mb-1">No. Resi</label>',
-            '      <input id="swal-manual-resi-code" type="text" value="' + _resiAttr(cleanCode) + '" autocomplete="off" class="w-full px-2.5 py-2 bg-white border border-amber-300 rounded-lg text-xs font-mono font-bold uppercase text-slate-800 outline-none">',
-            '    </div>',
-            '    <div>',
-            '      <label for="swal-manual-order-code" class="block text-[10px] font-bold uppercase text-amber-800 mb-1">No. Pesanan (opsional)</label>',
-            '      <input id="swal-manual-order-code" type="text" placeholder="Kosongkan jika belum ada" autocomplete="off" class="w-full px-2.5 py-2 bg-white border border-amber-300 rounded-lg text-xs font-mono font-bold uppercase text-slate-800 outline-none">',
+            '    <div class="px-2.5 py-2 bg-amber-100/70 border border-amber-200 rounded-lg flex items-center justify-between gap-2">',
+            '      <span class="text-[10px] font-bold uppercase text-amber-800">Kode Hasil Scan</span>',
+            '      <span class="text-xs font-mono font-black text-slate-900 break-all">' + _resiEsc(cleanCode) + '</span>',
             '    </div>',
             '  </div>',
-            '  <p class="text-[10px] text-slate-500">Pelanggan &amp; item diisi manual di form Penjualan. Resi tidak memotong/mengunci daftar pending otomatis.</p>',
+            '  <p class="text-[10px] text-slate-500">Kode dikunci dari hasil scan (tanpa input manual resi/no. pesanan). Pelanggan &amp; item dipilih di form Penjualan.</p>',
             '</div>'
           ].join('\n'),
           showCancelButton: true,
-          confirmButtonText: 'Gunakan Resi Manual',
+          confirmButtonText: 'Lampirkan Hasil Scan',
           cancelButtonText: 'Batal',
           confirmButtonColor: '#2563eb',
           cancelButtonColor: '#64748b',
           focusConfirm: true,
           preConfirm: () => {
             const platformEl = document.getElementById('swal-manual-resi-platform');
-            const resiEl = document.getElementById('swal-manual-resi-code');
-            const orderEl = document.getElementById('swal-manual-order-code');
-            const normResi = _normalizeResiCode(resiEl ? resiEl.value : cleanCode);
-            const normOrder = _normalizeResiCode(orderEl ? orderEl.value : '');
-            if (!normResi && !normOrder) {
-              window.Swal.showValidationMessage('No. Resi atau No. Pesanan wajib diisi.');
-              return false;
-            }
             return {
               platform: String(platformEl ? platformEl.value : 'SHOPEE').trim().toUpperCase() || 'ECOM',
-              no_resi: normResi,
-              no_pesanan: normOrder
+              no_resi: cleanCode,
+              no_pesanan: ''
             };
           }
         });
-        if (!manualChoice.isConfirmed || !manualChoice.value) return false;
-        const val = manualChoice.value;
-        const needRecheck = (val.no_resi && val.no_resi !== cleanCode) || Boolean(val.no_pesanan);
-        if (needRecheck) {
-          const dupAfter = await _checkResiAlreadyInTransaksi(val.no_resi || '', val.no_pesanan || '');
-          if (dupAfter) {
-            _clearResiScanInput();
-            await window.Swal.fire({
-              icon: 'warning',
-              title: 'Resi Sudah Pernah Diinput',
-              html: [
-                '<div class="text-left text-xs space-y-1.5">',
-                '  <p><b>Kode:</b> <span class="font-mono font-bold">' + _resiEsc(val.no_resi || val.no_pesanan) + '</span></p>',
-                '  <p><b>ID Transaksi:</b> <span class="font-mono font-bold">' + _resiEsc(dupAfter.id) + '</span></p>',
-                '  <p class="text-slate-500">' + _resiEsc(dupAfter.keterangan || '') + '</p>',
-                '</div>'
-              ].join(''),
-              confirmButtonColor: '#2563eb'
-            });
-            _resiToast('warning', 'Resi sudah ada di transaksi ' + dupAfter.id + '.');
-            return false;
-          }
+        if (!scanChoice.isConfirmed || !scanChoice.value) {
+          _clearResiScanInput();
+          return false;
         }
-        return applyManualResiToForm(val);
+        return applyManualResiToForm(scanChoice.value);
       }
 
-      if (typeof window.confirm === 'function' && window.confirm('Resi ' + cleanCode + ' belum ada di daftar pending. Tetap gunakan sebagai resi manual?')) {
+      if (typeof window.confirm === 'function' && window.confirm('Resi hasil scan ' + cleanCode + ' belum ada di daftar pending. Tetap lampirkan ke form Penjualan?')) {
         return applyManualResiToForm({ platform: 'SHOPEE', no_resi: cleanCode, no_pesanan: '' });
       }
       _resiToast('warning', 'Resi ' + cleanCode + ' tidak ditemukan di daftar pending.');
@@ -907,17 +874,53 @@ async function lookupAndPromptResi(rawCode) {
     }
 
     if (resi.status === 'CANCELLED') {
-      if (window.Swal) {
-        await window.Swal.fire({
-          icon: 'error',
-          title: 'RESI SUDAH DIBATALKAN',
-          html: 'Pesanan <b>' + _resiEsc(resi.no_pesanan) + '</b> berstatus <b>CANCELLED</b>. Jangan input atau kirim paket ini.',
-          confirmButtonColor: '#ef4444'
-        });
-      } else {
-        _resiToast('error', 'RESI DIBATALKAN: ' + resi.no_pesanan, 4500);
+      const canRescan = window.Swal
+        ? (await window.Swal.fire({
+            icon: 'warning',
+            title: 'Resi Pernah Dibatalkan (CANCELLED)',
+            html: [
+              '<div class="text-left text-xs space-y-1.5">',
+              '  <p>Pesanan <b>' + _resiEsc(resi.no_pesanan || '-') + '</b>' + (resi.no_resi ? ' (Resi: <span class="font-mono font-bold">' + _resiEsc(resi.no_resi) + '</span>)' : '') + ' sebelumnya berstatus <b>CANCELLED</b>.</p>',
+              '  <p class="text-slate-600">Apakah Anda ingin <b>menghapus data resi cancel sebelumnya</b> agar dapat discan ulang / di-upload ulang kembali?</p>',
+              '</div>'
+            ].join(''),
+            showCancelButton: true,
+            confirmButtonText: 'Hapus & Scan Ulang',
+            cancelButtonText: 'Batal',
+            confirmButtonColor: '#2563eb',
+            cancelButtonColor: '#64748b'
+          })).isConfirmed
+        : window.confirm('Resi ' + (resi.no_pesanan || cleanCode) + ' sebelumnya CANCELLED. Hapus data lama dan scan ulang?');
+
+      if (!canRescan) {
+        _clearResiScanInput();
+        return false;
       }
-      return false;
+
+      // Hapus item anak & header CANCELLED lama agar tidak terdeteksi duplikat saat upload/scan ulang
+      try {
+        await supabaseClient.from('resi_import_items').delete().eq('resi_log_id', resi.id);
+      } catch (_) {}
+
+      const { error: delErr } = await supabaseClient
+        .from('resi_import_log')
+        .delete()
+        .eq('id', resi.id);
+
+      if (delErr) {
+        _resiToast('error', 'Gagal menghapus resi CANCELLED sebelumnya: ' + delErr.message, 4500);
+        return false;
+      }
+
+      _markPendingResiRemovedLocally(resi.id);
+      refreshResiPendingList({ renderModal: _isPendingListModalOpen() }).catch(() => {});
+      _resiToast('success', 'Resi CANCELLED sebelumnya dihapus. Melampirkan hasil scan ke form...', 3500);
+
+      return applyManualResiToForm({
+        platform: resi.platform || 'SHOPEE',
+        no_resi: resi.no_resi || cleanCode,
+        no_pesanan: resi.no_pesanan || ''
+      });
     }
 
     if (!data.is_pending || ['SAVED', 'PARTIAL_RETURN', 'RETURNED'].includes(String(resi.status || '').toUpperCase()) || resi.transaksi_id) {
