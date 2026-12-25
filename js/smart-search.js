@@ -465,6 +465,7 @@
     const opts = options || {}, seq = ++_latestSeq;
     const enableAI = opts.enableAI !== false, forceAI = Boolean(opts.forceAI);
     const q = String((rpcParams && rpcParams.p_search) || '').trim();
+    if (q) showSearchLoading(q, forceAI ? 'ai' : 'rpc', { seq: seq, immediateSkeleton: forceAI });
 
     const basePayload = {
       p_start: rpcParams.p_start == null ? null : rpcParams.p_start,
@@ -543,6 +544,7 @@
       }
       if (!q || q.length < 3) return decorateScopeMeta(Object.assign({}, res, { original_query: q, match_mode: 'no_match' }), activePeriodLabel);
 
+      updateSearchLoadingStage(seq, q, 'fallback');
       const resiVariants = buildResiVariants(q);
       for (let i = 0; i < resiVariants.length; i++) {
         const variant = resiVariants[i];
@@ -595,7 +597,8 @@
         aiAttempted = true;
         const dict = await getDictionary(supabaseClient);
         if (seq !== _latestSeq) return null;
-        const ai = await callSmartSearchAI(supabaseClient, q, dict);
+        updateSearchLoadingStage(seq, q, 'ai');
+      const ai = await callSmartSearchAI(supabaseClient, q, dict);
         if (seq !== _latestSeq) return null;
         if (ai && ai._error) {
           aiNotice = ai._error;
@@ -716,9 +719,303 @@
 
   function _clearRenderTimers() { while (_renderTimers.length) clearTimeout(_renderTimers.pop()); }
 
+  /* KASIR_SMART_LOADING_UX_V1 */
+  let _loadingSeq = 0, _loadingActive = false, _loadingTimer = null, _skeletonTimer = null, _slowTimer = null;
+  let _loadingQuery = '';
+
+  function _clearLoadingTimers() {
+    if (_loadingTimer) { clearTimeout(_loadingTimer); _loadingTimer = null; }
+    if (_skeletonTimer) { clearTimeout(_skeletonTimer); _skeletonTimer = null; }
+    if (_slowTimer) { clearTimeout(_slowTimer); _slowTimer = null; }
+  }
+
+  function _dimEl(el) {
+    if (!el) return;
+    if (!el.hasAttribute('data-ss-dimmed')) {
+      el.dataset.ssOrigOpacity = el.style.opacity || '';
+      el.dataset.ssOrigPe = el.style.pointerEvents || '';
+      el.dataset.ssOrigTrans = el.style.transition || '';
+      el.setAttribute('data-ss-dimmed', '1');
+    }
+    el.style.transition = 'opacity 150ms ease';
+    el.style.opacity = '0.4';
+    el.style.pointerEvents = 'none';
+  }
+
+  function _undimEl(el) {
+    if (!el || !el.hasAttribute('data-ss-dimmed')) return;
+    el.style.opacity = el.dataset.ssOrigOpacity || '';
+    el.style.pointerEvents = el.dataset.ssOrigPe || '';
+    el.style.transition = el.dataset.ssOrigTrans || '';
+    delete el.dataset.ssOrigOpacity;
+    delete el.dataset.ssOrigPe;
+    delete el.dataset.ssOrigTrans;
+    el.removeAttribute('data-ss-dimmed');
+  }
+
+  function _hideElForSkeleton(el) {
+    if (!el) return;
+    if (!el.hasAttribute('data-ss-hidden-by-ss')) {
+      el.dataset.ssOrigDisplay = el.style.display || '';
+      el.setAttribute('data-ss-hidden-by-ss', '1');
+    }
+    el.style.display = 'none';
+  }
+
+  function _unhideElFromSkeleton(el) {
+    if (!el || !el.hasAttribute('data-ss-hidden-by-ss')) return;
+    el.style.display = el.dataset.ssOrigDisplay || '';
+    delete el.dataset.ssOrigDisplay;
+    el.removeAttribute('data-ss-hidden-by-ss');
+  }
+
+  function _getLoadingCopy(query, stage) {
+    const qText = query ? ('\u201C' + esc(query) + '\u201D') : 'transaksi';
+    if (stage === 'typing') {
+      return {
+        title: 'Mencari ' + qText + '...',
+        sub: 'Menunggu selesai mengetik sebelum memuat hasil...'
+      };
+    }
+    if (stage === 'fallback') {
+      return {
+        title: 'Memperluas pencarian untuk ' + qText + '...',
+        sub: 'Memeriksa variasi resi, typo, sinonim, dan seluruh filter...'
+      };
+    }
+    if (stage === 'ai') {
+      return {
+        title: 'Menganalisis ' + qText + ' dengan AI...',
+        sub: 'Mencari kata kunci dan filter yang paling relevan...'
+      };
+    }
+    if (stage === 'ai_slow') {
+      return {
+        title: 'Masih menganalisis ' + qText + ' dengan AI...',
+        sub: 'AI sedang mencari kata kunci dan filter yang cocok, mohon tunggu sebentar...'
+      };
+    }
+    if (stage === 'slow') {
+      return {
+        title: 'Masih mencari ' + qText + '...',
+        sub: 'Koneksi atau data agak padat, mohon tunggu sebentar...'
+      };
+    }
+    return {
+      title: 'Mencari ' + qText + ' di riwayat transaksi...',
+      sub: 'Memeriksa filter aktif dan database transaksi...'
+    };
+  }
+
+  function _renderLoadingBannerHtml(title, sub, isAI) {
+    const iconColor = isAI ? 'text-teal-600' : 'text-indigo-600';
+    return (
+      '<div class="flex items-center gap-2.5">' +
+        '<svg class="h-4 w-4 animate-spin shrink-0 ' + iconColor + '" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" aria-hidden="true">' +
+          '<circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>' +
+          '<path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"></path>' +
+        '</svg>' +
+        '<div class="min-w-0 flex-1">' +
+          '<div class="text-xs sm:text-sm font-semibold leading-snug break-words" data-ss-load-title>' + title + '</div>' +
+          '<div class="text-[11px] opacity-80 leading-snug" data-ss-load-sub>' + sub + '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  function _renderSkeletonCards(resultsEl, listEl) {
+    if (!resultsEl) return;
+    if (resultsEl.getAttribute('data-ss-loading') !== '1') {
+      const card =
+        '<div class="rounded-xl border border-slate-200 bg-white px-3.5 py-3 shadow-sm animate-pulse">' +
+          '<div class="flex items-start justify-between gap-3">' +
+            '<div class="flex-1 space-y-2">' +
+              '<div class="flex items-center gap-2">' +
+                '<div class="h-3.5 w-32 rounded bg-slate-200"></div>' +
+                '<div class="h-3.5 w-16 rounded bg-slate-100"></div>' +
+              '</div>' +
+              '<div class="h-2.5 w-44 rounded bg-slate-100"></div>' +
+              '<div class="h-2.5 w-3/4 rounded bg-slate-100"></div>' +
+            '</div>' +
+            '<div class="space-y-2 flex flex-col items-end shrink-0">' +
+              '<div class="h-3.5 w-20 rounded bg-slate-200"></div>' +
+              '<div class="h-5 w-24 rounded bg-slate-100"></div>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      resultsEl.className = 'space-y-2 mb-3';
+      resultsEl.innerHTML = card + card + card;
+      resultsEl.setAttribute('data-ss-loading', '1');
+      resultsEl.classList.remove('hidden');
+    }
+    _undimEl(resultsEl);
+    _hideElForSkeleton(listEl);
+  }
+
+  function showSearchLoading(query, stage, opts) {
+    const o = opts || {};
+    const q = String(query == null ? '' : query).trim();
+    if (!q) { hideSearchLoading(); return; }
+    const { banner, results, listEl } = ensureContainers();
+    if (!banner) return;
+
+    if (o.bumpSeq) _loadingSeq = ++_latestSeq;
+    else if (o.seq) _loadingSeq = o.seq;
+    const mySeq = _loadingSeq;
+    const st = stage || 'rpc';
+    const isAI = st === 'ai' || st === 'ai_slow';
+    _loadingActive = true;
+    _loadingQuery = q;
+
+    const copy = _getLoadingCopy(q, st);
+    const boxCls = isAI
+      ? 'bg-teal-50 border-teal-200 text-teal-900'
+      : 'bg-indigo-50 border-indigo-200 text-indigo-900';
+
+    if (banner.getAttribute('data-ss-loading') === '1') {
+      banner.className = 'rounded-xl border px-3.5 py-2.5 mb-3 shadow-sm ' + boxCls;
+      const tEl = banner.querySelector('[data-ss-load-title]');
+      const sEl = banner.querySelector('[data-ss-load-sub]');
+      if (tEl && sEl) {
+        tEl.innerHTML = copy.title;
+        sEl.innerHTML = copy.sub;
+        const svgEl = banner.querySelector('svg');
+        if (svgEl) {
+          svgEl.setAttribute('class', 'h-4 w-4 animate-spin shrink-0 ' + (isAI ? 'text-teal-600' : 'text-indigo-600'));
+        }
+      } else {
+        banner.innerHTML = _renderLoadingBannerHtml(copy.title, copy.sub, isAI);
+      }
+    } else {
+      banner.setAttribute('role', 'status');
+      banner.setAttribute('aria-live', 'polite');
+      banner.setAttribute('data-ss-loading', '1');
+      banner.className = 'rounded-xl border px-3.5 py-2.5 mb-3 shadow-sm ' + boxCls;
+      banner.innerHTML = _renderLoadingBannerHtml(copy.title, copy.sub, isAI);
+      banner.onclick = null;
+    }
+    banner.classList.remove('hidden');
+
+    if (st === 'typing') {
+      _dimEl(listEl);
+      if (results && !results.classList.contains('hidden') && results.getAttribute('data-ss-loading') !== '1') {
+        _dimEl(results);
+      }
+    } else if (o.immediateSkeleton || isAI) {
+      _renderSkeletonCards(results, listEl);
+    } else {
+      _dimEl(listEl);
+      if (results && !results.classList.contains('hidden') && results.getAttribute('data-ss-loading') !== '1') {
+        _dimEl(results);
+      }
+    }
+
+    _clearLoadingTimers();
+    if (st === 'rpc' && !o.immediateSkeleton) {
+      _skeletonTimer = setTimeout(() => {
+        if (_loadingActive && _loadingSeq === mySeq) {
+          const c = ensureContainers();
+          _renderSkeletonCards(c.results, c.listEl);
+        }
+      }, 120);
+    }
+    if (st !== 'typing') {
+      _slowTimer = setTimeout(() => {
+        if (_loadingActive && _loadingSeq === mySeq) {
+          const b = document.getElementById('smart-search-banner');
+          if (b && b.getAttribute('data-ss-loading') === '1') {
+            const sc = _getLoadingCopy(_loadingQuery, isAI ? 'ai_slow' : 'slow');
+            const tEl = b.querySelector('[data-ss-load-title]');
+            const sEl = b.querySelector('[data-ss-load-sub]');
+            if (tEl) tEl.innerHTML = sc.title;
+            if (sEl) sEl.innerHTML = sc.sub;
+          }
+        }
+      }, 2800);
+    }
+    const maxWait = o.timeoutMs || (st === 'typing' ? 2200 : 15000);
+    _loadingTimer = setTimeout(() => {
+      if (_loadingSeq === mySeq) hideSearchLoading();
+    }, maxWait);
+  }
+
+  function updateSearchLoadingStage(seq, query, stage) {
+    if (!_loadingActive || seq !== _loadingSeq) return;
+    showSearchLoading(query, stage, { seq: seq, immediateSkeleton: stage === 'ai' || stage === 'fallback' });
+  }
+
+  function hideSearchLoading() {
+    _clearLoadingTimers();
+    _loadingActive = false;
+    _loadingQuery = '';
+    const b = document.getElementById('smart-search-banner');
+    if (b && b.getAttribute('data-ss-loading') === '1') {
+      b.removeAttribute('data-ss-loading');
+      b.removeAttribute('role');
+      b.removeAttribute('aria-live');
+      b.innerHTML = '';
+      b.classList.add('hidden');
+    }
+    const r = document.getElementById('smart-search-fallback-results');
+    if (r) {
+      _undimEl(r);
+      if (r.getAttribute('data-ss-loading') === '1') {
+        r.removeAttribute('data-ss-loading');
+        r.innerHTML = '';
+        r.classList.add('hidden');
+      }
+    }
+    const listEl = document.getElementById('riwayat-list-container');
+    if (listEl) {
+      _undimEl(listEl);
+      _unhideElFromSkeleton(listEl);
+    }
+  }
+
+  function isRiwayatSearchInput(el) {
+    if (!el || el.tagName !== 'INPUT' || el.disabled || el.readOnly) return false;
+    const type = String(el.type || 'text').toLowerCase();
+    if (type !== 'text' && type !== 'search') return false;
+    const listEl = document.getElementById('riwayat-list-container');
+    if (!listEl || listEl.offsetParent === null) return false;
+    if (listEl.contains(el)) return false;
+    if (el.closest('[role="dialog"], .modal, #modal-container')) return false;
+    const id = String(el.id || '').toLowerCase();
+    if (/^(rw|riwayat)[-_]?search/.test(id)) return true;
+    const hint = [
+      id,
+      String(el.name || '').toLowerCase(),
+      String(el.placeholder || '').toLowerCase(),
+      String(el.getAttribute('aria-label') || '').toLowerCase()
+    ].join(' ');
+    if (!/(search|cari|resi|subjek|keterangan|produk|transaksi|nota|keyword)/.test(hint)) return false;
+    const menuHost = document.getElementById('menu-container');
+    if (menuHost && menuHost.contains(listEl) && !menuHost.contains(el)) return false;
+    return true;
+  }
+
+  function bindSearchLoadingListeners() {
+    if (global.__KASIR_SS_LOADING_BOUND__ || typeof document === 'undefined') return;
+    global.__KASIR_SS_LOADING_BOUND__ = true;
+    const onTyping = function (e) {
+      const target = e && e.target;
+      if (!isRiwayatSearchInput(target)) return;
+      const val = String(target.value || '').trim();
+      if (!val) {
+        clearBanner();
+        return;
+      }
+      showSearchLoading(val, 'typing', { bumpSeq: true, timeoutMs: 2200 });
+    };
+    document.addEventListener('input', onTyping);
+    document.addEventListener('search', onTyping);
+  }
+  bindSearchLoadingListeners();
+
   function clearBanner() {
     _latestSeq++;
     _clearRenderTimers();
+    hideSearchLoading();
     _lastRenderedMeta = null;
     if (_lastState) { _lastState._smartSearchActive = false; _lastState._smartSearchMeta = null; }
     const b = document.getElementById('smart-search-banner');
@@ -973,6 +1270,7 @@
   }
 
   function afterRiwayatRender(res) {
+    hideSearchLoading();
     if (!res || res.match_mode === 'exact_active') {
       const b = document.getElementById('smart-search-banner');
       if (b) { b.innerHTML = ''; b.classList.add('hidden'); }
@@ -1025,18 +1323,21 @@
     _lastState = stateObj || null;
     const q = String((rpcParams && rpcParams.p_search) || '').trim();
     if (!q) { clearBanner(); return supabaseClient.rpc('get_riwayat_transaksi', rpcParams); }
+    const _beforeSeq = _latestSeq;
     let data = null;
     try {
       data = await searchRiwayatSmart(supabaseClient, rpcParams, { enableAI: true, autoAIOnEmpty: true });
     } catch (err) {
+      if (_loadingSeq === _beforeSeq + 1 || _loadingSeq === _latestSeq) hideSearchLoading();
       return { data: null, error: err };
     }
     if (!data) return { data: null, error: null, _stale: true };
     _lastRenderedMeta = data;
     if (stateObj) { stateObj._smartSearchMeta = data; stateObj._smartSearchActive = data.match_mode !== 'exact_active'; }
+    const _doneSeq = _latestSeq;
     _clearRenderTimers();
-    _renderTimers.push(setTimeout(() => afterRiwayatRender(_lastRenderedMeta), 0));
-    _renderTimers.push(setTimeout(() => afterRiwayatRender(_lastRenderedMeta), 200));
+    _renderTimers.push(setTimeout(() => { if (_doneSeq === _latestSeq) afterRiwayatRender(_lastRenderedMeta); }, 0));
+    _renderTimers.push(setTimeout(() => { if (_doneSeq === _latestSeq) afterRiwayatRender(_lastRenderedMeta); }, 200));
     return { data: data.match_mode !== 'exact_active' ? Object.assign({}, data, { has_more: false }) : data, error: null };
   }
 
@@ -1113,7 +1414,7 @@
   }
 
   global.KasirSmartSearch = {
-    version: '20261226-fuzzyfix2',
+    version: '20261226-loadux1',
     searchRiwayatSmart, searchRiwayatForHook, afterRiwayatRender, clearBanner,
     smartFilterLocal, renderKeuanganBanner, clearKeuanganBanner,
     findLocalSuggestions, dlDistance, dlSimilarity, getDictionary
