@@ -658,6 +658,7 @@ async function _runRiwayatBackgroundFetch(ctx) {
           p_toko_kode:    pToko,
           p_show_deleted: Boolean(pShowDeleted),
           p_only_revisi:  Boolean(pOnlyRevisi),
+          p_shipping:     (_riwayatState._lastRpcParams && _riwayatState._lastRpcParams.p_shipping !== undefined) ? _riwayatState._lastRpcParams.p_shipping : null,
           p_limit:        batchLimit,
           p_offset:       offset
         };
@@ -675,8 +676,15 @@ async function _runRiwayatBackgroundFetch(ctx) {
           return;
         }
         batchRows = Array.isArray(rpcRes?.rows) ? rpcRes.rows : [];
-        hasMore = Boolean(rpcRes?.has_more);
-        if (serverTotal > 0 && (offset + batchRows.length) >= serverTotal) {
+        const _bgTotal = Number(rpcRes?.total_count ?? serverTotal ?? 0);
+        if (_bgTotal > 0) {
+          _riwayatState.serverTotalCount = _bgTotal;
+          _riwayatState.bgTotalCount = _bgTotal;
+        }
+        hasMore = (typeof rpcRes?.has_more === 'boolean')
+          ? rpcRes.has_more
+          : (_bgTotal > 0 ? (offset + batchRows.length) < _bgTotal : batchRows.length >= batchLimit);
+        if (_bgTotal > 0 && (offset + batchRows.length) >= _bgTotal) {
           hasMore = false;
         }
       } else {
@@ -829,6 +837,8 @@ async function fetchTransactions(options = {}) {
 
   try {
     // 1. Batch pertama RPC get_riwayat_transaksi (limit 1000)
+    const pShippingRaw = String(_riwayatState.shippingFilter || '').trim().toLowerCase();
+    const pShipping = (!pShippingRaw || pShippingRaw === 'semua' || pShippingRaw === 'all') ? null : pShippingRaw;
     const rpcParams = {
       p_start:        normIso(isoRange.startIso),
       p_end:          normIso(isoRange.endIso),
@@ -838,6 +848,7 @@ async function fetchTransactions(options = {}) {
       p_toko_kode:    pToko,
       p_show_deleted: Boolean(pShowDeleted),
       p_only_revisi:  Boolean(pOnlyRevisi),
+      p_shipping:     pShipping,
       p_limit:        FIRST_BATCH_SIZE,
       p_offset:       0
     };
@@ -862,9 +873,22 @@ async function fetchTransactions(options = {}) {
     } else {
       usedRpc = true;
       if (rpcRes && typeof rpcRes === 'object') {
-        _riwayatState.serverTotalCount = Number(rpcRes.total_count ?? 0);
-        _riwayatState.serverSumMasuk   = Number(rpcRes.sum_masuk ?? 0);
-        _riwayatState.serverSumKeluar  = Number(rpcRes.sum_keluar ?? 0);
+        const _srvTotal = Number(rpcRes.total_count ?? 0);
+        const _srvMasuk = Number(rpcRes.sum_masuk ?? 0);
+        const _srvKeluar = Number(rpcRes.sum_keluar ?? 0);
+        const _hasActive = Object.prototype.hasOwnProperty.call(rpcRes, 'active_count') && rpcRes.active_count !== null && rpcRes.active_count !== undefined;
+        const _hasTransfer = Object.prototype.hasOwnProperty.call(rpcRes, 'transfer_count') && rpcRes.transfer_count !== null && rpcRes.transfer_count !== undefined;
+        const _hasRevisi = Object.prototype.hasOwnProperty.call(rpcRes, 'revisi_count') && rpcRes.revisi_count !== null && rpcRes.revisi_count !== undefined;
+        const _hasArus = Object.prototype.hasOwnProperty.call(rpcRes, 'arus_bersih') && rpcRes.arus_bersih !== null && rpcRes.arus_bersih !== undefined;
+        _riwayatState.serverUsedRpc       = true;
+        _riwayatState.serverTotalCount    = Number.isFinite(_srvTotal) ? _srvTotal : 0;
+        _riwayatState.serverSumMasuk      = Number.isFinite(_srvMasuk) ? _srvMasuk : 0;
+        _riwayatState.serverSumKeluar     = Number.isFinite(_srvKeluar) ? _srvKeluar : 0;
+        _riwayatState.serverArusBersih    = _hasArus ? Number(rpcRes.arus_bersih) : (_riwayatState.serverSumMasuk - _riwayatState.serverSumKeluar);
+        _riwayatState.serverActiveCount   = _hasActive ? Number(rpcRes.active_count) : null;
+        _riwayatState.serverTransferCount = _hasTransfer ? Number(rpcRes.transfer_count) : 0;
+        _riwayatState.serverDeletedCount  = Number(rpcRes.deleted_count ?? 0);
+        _riwayatState.serverRevisiCount   = _hasRevisi ? Number(rpcRes.revisi_count) : null;
       }
       const rows = Array.isArray(rpcRes?.rows) ? rpcRes.rows : [];
       if (rows.length === 0) {
@@ -872,7 +896,11 @@ async function fetchTransactions(options = {}) {
       }
       collected = rows;
       initialOffset = rows.length;
-      firstHasMore = Boolean(rpcRes?.has_more) && rows.length > 0 && rows.length < HARD_MAX_ROWS;
+      const _computedHasMore = Number(_riwayatState.serverTotalCount) > 0
+        ? initialOffset < Number(_riwayatState.serverTotalCount)
+        : false;
+      firstHasMore = ((typeof rpcRes?.has_more === 'boolean') ? rpcRes.has_more : _computedHasMore)
+        && rows.length > 0 && rows.length < HARD_MAX_ROWS;
       if (Number(_riwayatState.serverTotalCount) > 0 && initialOffset >= Number(_riwayatState.serverTotalCount)) {
         firstHasMore = false;
       }
@@ -904,7 +932,10 @@ async function fetchTransactions(options = {}) {
       collected = rows;
       initialOffset = rows.length;
       firstHasMore = rows.length >= fallbackChunkSize && rows.length < HARD_MAX_ROWS;
+      _riwayatState.serverUsedRpc = false;
       _riwayatState.serverTotalCount = 0;
+      _riwayatState.serverActiveCount = null;
+      _riwayatState.serverRevisiCount = null;
     }
 
     if (fetchSeq !== _riwayatState._fetchSeq) {
@@ -926,7 +957,7 @@ async function fetchTransactions(options = {}) {
     _rw2SyncPiutangRows(collected);
 
     _riwayatState.allRows = collected;
-    _riwayatState.cacheCoversAll = useAllRange && !pKategori && !pMetode && !pSearch && !pToko && !pShowDeleted && !pOnlyRevisi && !firstHasMore;
+    _riwayatState.cacheCoversAll = useAllRange && !pKategori && !pMetode && !pSearch && !pToko && !pShipping && !pShowDeleted && !pOnlyRevisi && !firstHasMore;
     _riwayatState.cacheStartIso = isoRange.startIso;
     _riwayatState.cacheEndIso = isoRange.endIso;
     _riwayatState.cacheSearch = pSearch;
@@ -1770,37 +1801,108 @@ function _rw2RowIdxById(idOrRow) {
   return rows.findIndex((r) => String(r?.id ?? '') === String(idOrRow ?? ''));
 }
 
-function _rw2RpcTotalNota(rows) {
-  if ((_riwayatState.viewMode || 'normal') !== 'omset') return null;
-  if (typeof _rw2OmsetRpcState === 'undefined' || !_rw2OmsetRpcState || !_rw2OmsetRpcState.data) return null;
-  const rpcReq = typeof _rw2GetOmsetRpcRequest === 'function' ? _rw2GetOmsetRpcRequest(false) : null;
-  if (!rpcReq) return null;
-  const firstId = (Array.isArray(rows) && rows[0]?.id) ? rows[0].id : '';
-  const expectedKey = JSON.stringify([rpcReq.p_start, rpcReq.p_end, rpcReq.p_toko_kode, rpcReq.p_search, firstId]);
-  if (_rw2OmsetRpcState.key !== expectedKey) return null;
-  const totalNota = Number(_rw2OmsetRpcState.data.total_nota);
-  return Number.isFinite(totalNota) && totalNota >= 0 ? totalNota : null;
+function _rw2RpcTotalNota() {
+  return null;
+}
+
+function _rw2CanUseServerKpi() {
+  if (!_riwayatState.serverUsedRpc) return false;
+  const p = _riwayatState._lastRpcParams;
+  if (!p || typeof p !== 'object') return false;
+
+  const isEmpty = (v) => {
+    if (v === null || v === undefined) return true;
+    const s = String(v).trim().toLowerCase();
+    return s === '' || s === 'semua' || s === 'all';
+  };
+
+  const selCats = Array.isArray(_riwayatState.categories) ? _riwayatState.categories.filter((x) => !isEmpty(x)) : [];
+  if (selCats.length > 1) return false;
+  const wantKat = selCats.length === 1 ? String(selCats[0]).trim().toLowerCase() : '';
+  const paramKat = isEmpty(p.p_kategori) ? '' : String(p.p_kategori).trim().toLowerCase();
+  if (wantKat !== paramKat) return false;
+
+  const selMethods = Array.isArray(_riwayatState.methods) ? _riwayatState.methods.filter((x) => !isEmpty(x)) : [];
+  if (selMethods.length > 1) return false;
+  const wantMet = selMethods.length === 1 ? String(selMethods[0]).trim().toLowerCase() : '';
+  const paramMet = isEmpty(p.p_metode) ? '' : String(p.p_metode).trim().toLowerCase();
+  if (wantMet !== paramMet) return false;
+
+  if (!isEmpty(_riwayatState.tipe)) return false;
+  if (_riwayatState.onlyPiutang) return false;
+
+  const wantShip = isEmpty(_riwayatState.shippingFilter) ? '' : String(_riwayatState.shippingFilter).trim().toLowerCase();
+  const paramShip = isEmpty(p.p_shipping) ? '' : String(p.p_shipping).trim().toLowerCase();
+  if (wantShip !== paramShip) return false;
+
+  if (Boolean(_riwayatState.showDeleted) !== Boolean(p.p_show_deleted)) return false;
+  if (Boolean(_riwayatState.onlyRevisi) !== Boolean(p.p_only_revisi)) return false;
+
+  const wantSearch = String(_riwayatState.search || '').trim();
+  const paramSearch = String(p.p_search || '').trim();
+  if (wantSearch !== paramSearch) return false;
+
+  const isAdm = (typeof _isRiwayatAdmin === 'function') ? _isRiwayatAdmin() : false;
+  if (isAdm) {
+    const wantToko = isEmpty(_riwayatState.tokoKode) ? '' : String(_riwayatState.tokoKode).trim().toLowerCase();
+    const paramToko = isEmpty(p.p_toko_kode) ? '' : String(p.p_toko_kode).trim().toLowerCase();
+    if (wantToko !== paramToko) return false;
+  } else if (typeof _getHiddenKeywordsNonAdmin === 'function' && typeof _isHiddenForNonAdmin === 'function') {
+    const hiddenKw = _getHiddenKeywordsNonAdmin();
+    if (Array.isArray(hiddenKw) && hiddenKw.length > 0) {
+      const hasHidden = (_riwayatState.allRows || []).some((r) => _isHiddenForNonAdmin(r, hiddenKw));
+      if (hasHidden) return false;
+    }
+  }
+  return true;
 }
 
 function _rw2RenderKpiStrip(rows) {
   const el = document.getElementById('riwayat-kpi-strip');
   if (!el) return;
 
+  const useServer = _rw2CanUseServerKpi();
   let totalMasuk = 0;
   let totalKeluar = 0;
   let activeCount = 0;
   let revisiCount = 0;
 
-  rows.forEach((r) => {
-    if (_rw2IsDeleted(r)) return;
-    if (_hasPendingRevisi(r)) revisiCount++;
-    if (_rw2IsTransfer(r)) return;
-    activeCount++;
-    totalMasuk += Number(r.masuk || 0);
-    totalKeluar += Number(r.keluar || 0);
-  });
+  if (useServer) {
+    totalMasuk = Number(_riwayatState.serverSumMasuk || 0);
+    totalKeluar = Number(_riwayatState.serverSumKeluar || 0);
+    activeCount = (_riwayatState.serverActiveCount !== null && _riwayatState.serverActiveCount !== undefined)
+      ? Number(_riwayatState.serverActiveCount)
+      : Number(_riwayatState.serverTotalCount || 0);
+    revisiCount = (_riwayatState.serverRevisiCount !== null && _riwayatState.serverRevisiCount !== undefined)
+      ? Number(_riwayatState.serverRevisiCount)
+      : (rows || []).filter((r) => r && !_rw2IsDeleted(r) && _hasPendingRevisi(r)).length;
+  } else {
+    (rows || []).forEach((r) => {
+      if (_rw2IsDeleted(r)) return;
+      if (_hasPendingRevisi(r)) revisiCount++;
+      if (_rw2IsTransfer(r)) return;
+      activeCount++;
+      totalMasuk += Number(r.masuk || 0);
+      totalKeluar += Number(r.keluar || 0);
+    });
+  }
 
-  const net = totalMasuk - totalKeluar;
+  const net = useServer && Number.isFinite(Number(_riwayatState.serverArusBersih))
+    ? Number(_riwayatState.serverArusBersih)
+    : (totalMasuk - totalKeluar);
+
+  const loadedCount = Array.isArray(rows) ? rows.length : 0;
+  const srvTotal = Number(_riwayatState.serverTotalCount || activeCount || 0);
+  const kpiSub = useServer
+    ? (_riwayatState.isLoadingMore
+      ? `Memuat ${loadedCount.toLocaleString('id-ID')}/${srvTotal.toLocaleString('id-ID')} \u2022 Supabase RPC`
+      : (revisiCount > 0
+        ? `${revisiCount.toLocaleString('id-ID')} perlu revisi \u2022 Supabase RPC`
+        : `${loadedCount.toLocaleString('id-ID')} baris dimuat \u2022 Supabase RPC`))
+    : (revisiCount > 0
+      ? `${revisiCount.toLocaleString('id-ID')} perlu revisi \u2022 filter lokal`
+      : `${loadedCount.toLocaleString('id-ID')} baris tampil`);
+
   const card = (label, val, sub, cls) => [
     '<div class="modern-card p-3 sm:p-4">',
     `  <p class="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">${_rw2Esc(label)}</p>`,
@@ -1809,19 +1911,13 @@ function _rw2RenderKpiStrip(rows) {
     '</div>'
   ].join('\n');
 
-  const _rpcNota = _rw2RpcTotalNota(rows);
-  const _kpiCount = _rpcNota !== null ? _rpcNota : activeCount;
-  const _kpiSub = _rpcNota !== null
-    ? (revisiCount > 0 ? `${revisiCount} perlu revisi • total RPC` : 'total lengkap RPC')
-    : (revisiCount > 0 ? `${revisiCount} perlu revisi` : `${rows.length} baris tampil`);
   el.innerHTML = [
-    card('Pemasukan', _rw2Rp(totalMasuk), 'Tanpa transfer & hapus', 'text-emerald-600'),
-    card('Pengeluaran', _rw2Rp(totalKeluar), 'Tanpa transfer & hapus', 'text-rose-600'),
+    card('Pemasukan', _rw2Rp(totalMasuk), useServer ? 'Supabase RPC (tanpa transfer & hapus)' : 'Tanpa transfer & hapus', 'text-emerald-600'),
+    card('Pengeluaran', _rw2Rp(totalKeluar), useServer ? 'Supabase RPC (tanpa transfer & hapus)' : 'Tanpa transfer & hapus', 'text-rose-600'),
     card('Arus Bersih', _rw2Rp(net), net >= 0 ? 'Surplus periode ini' : 'Defisit periode ini', net >= 0 ? 'text-blue-600' : 'text-rose-600'),
-    card('Transaksi Aktif', `${_kpiCount} trx`, _kpiSub, 'text-slate-800')
+    card('Transaksi Aktif', `${activeCount.toLocaleString('id-ID')} trx`, kpiSub, 'text-slate-800')
   ].join('\n');
 }
-
 function _rw2RenderEmpty(listEl, pagEl) {
   if (pagEl) pagEl.innerHTML = '';
   const periodLabel = typeof _getPeriodChipLabel === 'function' ? _getPeriodChipLabel() : 'periode ini';
