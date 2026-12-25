@@ -1269,10 +1269,20 @@ async function setFilter(keyOrPatch, value = undefined, options = {}) {
     Boolean(_riwayatState.cacheOnlyRevisi) !== _nextRevisiVal ||
     Boolean(_riwayatState.cacheShowDeleted) !== _nextShowDelVal
   );
+  /* KASIR_SMART_FALLBACK_SCOPE_V1 */
+  const _hasSmartHook = Boolean(window.KasirSmartSearch && typeof window.KasirSmartSearch.searchRiwayatForHook === 'function');
   const _needSearchRefetch = _inFlightSearchDiff || (
-    _searchChanged && (Boolean(_riwayatState.cacheSearch) || Boolean(_riwayatState.hasMoreServer))
+    _searchChanged && (
+      Boolean(_riwayatState.cacheSearch) ||
+      Boolean(_riwayatState._smartSearchActive) ||
+      Boolean(_riwayatState.hasMoreServer) ||
+      (_hasSmartHook && Boolean(_nextSearchVal))
+    )
   );
-  const _needServerRefetch = _needSearchRefetch || (
+  const _needSmartScopeRefresh = Boolean(
+    dateChanged && _hasSmartHook && (Boolean(_nextSearchVal) || Boolean(_riwayatState._smartSearchActive))
+  );
+  const _needServerRefetch = _needSearchRefetch || _needSmartScopeRefresh || (
     _serverFilterChanged && (_cacheFilteredByServer || _nextShowDelVal || Boolean(_riwayatState.hasMoreServer))
   );
 

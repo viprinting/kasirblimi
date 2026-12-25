@@ -215,6 +215,54 @@
     return typeof data === 'string' ? JSON.parse(data) : data;
   }
 
+  /* KASIR_SMART_FALLBACK_SCOPE_V1 */
+  function getCurrentMonthRangeWita() {
+    let mk = '';
+    try {
+      mk = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar', year: 'numeric', month: '2-digit' }).format(new Date()).slice(0, 7);
+    } catch (_) {
+      const now = new Date();
+      mk = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0');
+    }
+    const parts = mk.split('-');
+    const y = parseInt(parts[0], 10), m = parseInt(parts[1], 10);
+    const lastDay = String(new Date(y, m, 0).getDate()).padStart(2, '0');
+    const monthNames = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agt', 'Sep', 'Okt', 'Nov', 'Des'];
+    return {
+      monthKey: mk,
+      startYmd: mk + '-01',
+      endYmd: mk + '-' + lastDay,
+      startIso: toWitaStartIso(mk + '-01'),
+      endIso: toWitaEndIso(mk + '-' + lastDay),
+      label: (monthNames[m - 1] || String(m)) + ' ' + y
+    };
+  }
+
+  function isNarrowerThanRange(pStart, pEnd, rangeStartIso, rangeEndIso) {
+    if (!pStart || !pEnd || !rangeStartIso || !rangeEndIso) return false;
+    const ps = Date.parse(pStart), pe = Date.parse(pEnd);
+    const rs = Date.parse(rangeStartIso), re = Date.parse(rangeEndIso);
+    if (!Number.isFinite(ps) || !Number.isFinite(pe) || !Number.isFinite(rs) || !Number.isFinite(re)) return false;
+    return ps >= (rs - 1000) && pe <= (re + 1000) && (ps > (rs + 1000) || pe < (re - 1000));
+  }
+
+  function getActivePeriodLabel() {
+    try {
+      if (typeof global._getPeriodChipLabel === 'function') {
+        const lbl = String(global._getPeriodChipLabel() || '').trim();
+        if (lbl) return lbl;
+      }
+    } catch (_) {}
+    const el = (typeof document !== 'undefined') ? document.getElementById('rw-period-label') : null;
+    return el ? String(el.textContent || '').trim() : '';
+  }
+
+  function decorateScopeMeta(obj, activePeriodLabel) {
+    const lbl = String(activePeriodLabel || '').trim();
+    if (!lbl || !obj || typeof obj !== 'object') return obj;
+    return Object.assign({}, obj, { active_period_label: lbl });
+  }
+
   async function searchRiwayatSmart(supabaseClient, rpcParams, options) {
     const opts = options || {}, seq = ++_latestSeq;
     const enableAI = opts.enableAI !== false, forceAI = Boolean(opts.forceAI);
@@ -236,12 +284,66 @@
       p_fuzzy_threshold: opts.fuzzyThreshold == null ? 0.32 : opts.fuzzyThreshold
     };
 
+    const activePeriodLabel = getActivePeriodLabel();
+    const curMonth = getCurrentMonthRangeWita();
+    const canTryCurrentMonth = Boolean(
+      q &&
+      opts.autoFallback !== false &&
+      isNarrowerThanRange(basePayload.p_start, basePayload.p_end, curMonth.startIso, curMonth.endIso)
+    );
+
     let res = null;
     if (!forceAI) {
+      if (canTryCurrentMonth) {
+        const activeOnlyRes = await runSmartRpc(supabaseClient, Object.assign({}, basePayload, { p_auto_fallback: false }));
+        if (seq !== _latestSeq) return null;
+        if (activeOnlyRes && activeOnlyRes.match_mode !== 'no_match' && Number(activeOnlyRes.total_count || 0) > 0) {
+          return decorateScopeMeta(Object.assign({}, activeOnlyRes, { original_query: q }), activePeriodLabel);
+        }
+        const monthRes = await runSmartRpc(supabaseClient, Object.assign({}, basePayload, {
+          p_start: curMonth.startIso, p_end: curMonth.endIso, p_offset: 0, p_auto_fallback: false
+        }));
+        if (seq !== _latestSeq) return null;
+        if (monthRes && monthRes.match_mode !== 'no_match' && Number(monthRes.total_count || 0) > 0) {
+          return decorateScopeMeta(Object.assign({}, monthRes, {
+            original_query: q,
+            match_mode: 'fallback_bulan_ini',
+            fallback_applied: true,
+            fallback_scope: 'bulan_ini',
+            fallback_scope_label: curMonth.label,
+            fallback_date_start: curMonth.startYmd,
+            fallback_date_end: curMonth.endYmd,
+            relaxed_filters: ['tanggal']
+          }), activePeriodLabel);
+        }
+      }
+
       res = await runSmartRpc(supabaseClient, basePayload);
       if (seq !== _latestSeq) return null;
-      if (res && res.match_mode !== 'no_match' && Number(res.total_count || 0) > 0) return Object.assign({}, res, { original_query: q });
-      if (!q || q.length < 3) return Object.assign({}, res, { original_query: q, match_mode: 'no_match' });
+      if (res && res._legacy_rpc && Number(res.total_count || 0) === 0 && q && opts.autoFallback !== false && (basePayload.p_start || basePayload.p_end)) {
+        const legacyAllRes = await runSmartRpc(supabaseClient, Object.assign({}, basePayload, {
+          p_start: null, p_end: null, p_offset: 0, p_auto_fallback: false
+        }));
+        if (seq !== _latestSeq) return null;
+        if (legacyAllRes && Number(legacyAllRes.total_count || 0) > 0) {
+          return decorateScopeMeta(Object.assign({}, legacyAllRes, {
+            original_query: q,
+            match_mode: 'fallback_all',
+            fallback_applied: true,
+            relaxed_filters: ['tanggal']
+          }), activePeriodLabel);
+        }
+      }
+      if (res && res.match_mode !== 'no_match' && Number(res.total_count || 0) > 0) {
+        const fixedMode = (canTryCurrentMonth && res.match_mode === 'exact_active') ? 'fallback_all' : res.match_mode;
+        return decorateScopeMeta(Object.assign({}, res, {
+          original_query: q,
+          match_mode: fixedMode,
+          fallback_applied: fixedMode !== 'exact_active' ? true : Boolean(res.fallback_applied),
+          relaxed_filters: (fixedMode === 'fallback_all' && (!Array.isArray(res.relaxed_filters) || !res.relaxed_filters.length)) ? ['tanggal'] : res.relaxed_filters
+        }), activePeriodLabel);
+      }
+      if (!q || q.length < 3) return decorateScopeMeta(Object.assign({}, res, { original_query: q, match_mode: 'no_match' }), activePeriodLabel);
 
       const resiVariants = buildResiVariants(q);
       for (let i = 0; i < resiVariants.length; i++) {
@@ -423,17 +525,42 @@
     const topKat = (hints.top_kategori || []).map((x) => esc(x.nilai) + ' (' + Number(x.jumlah) + ')').join(', ');
     const topMet = (hints.top_metode || []).map((x) => esc(x.nilai) + ' (' + Number(x.jumlah) + ')').join(', ');
     const topShip = (hints.top_shipping || []).map((x) => esc(SHIPPING_LABELS[x.nilai] || x.nilai) + ' (' + Number(x.jumlah) + ')').join(', ');
-    const relaxedText = (result.relaxed_filters || []).map((f) => FILTER_LABELS[f] || f).join(', ');
+    const activePeriodLbl = String(result.active_period_label || getActivePeriodLabel() || '').trim();
+    const hasSpecificPeriod = Boolean(activePeriodLbl && activePeriodLbl.toLowerCase() !== 'semua');
+    const relaxedText = (result.relaxed_filters || []).map((f) => {
+      if (f === 'tanggal' && hasSpecificPeriod) return activePeriodLbl;
+      return FILTER_LABELS[f] || f;
+    }).join(', ');
+    const activeScopeText = relaxedText || (hasSpecificPeriod ? activePeriodLbl : '');
     const minStr = fmtDateShort(hints.min_waktu), maxStr = fmtDateShort(hints.max_waktu);
     const rangeText = minStr ? (minStr + (maxStr && maxStr !== minStr ? ' - ' + maxStr : '')) : '';
+    const detailLine = [
+      topKat ? ('Kategori: <b>' + topKat + '</b>') : '',
+      topMet ? ('Metode: <b>' + topMet + '</b>') : '',
+      topShip ? ('Pengiriman: <b>' + topShip + '</b>') : '',
+      rangeText ? ('Tanggal: <b>' + esc(rangeText) + '</b>') : ''
+    ].filter(Boolean).join(' &middot; ');
 
     let boxClass = 'bg-amber-50 border-amber-300 text-amber-900', html = '';
-    if (result.match_mode === 'fallback_all') {
+    if (result.match_mode === 'fallback_bulan_ini') {
+      const monthLabel = String(result.fallback_scope_label || getCurrentMonthRangeWita().label || 'Bulan Ini');
       const delNote = Number(hints.deleted_count || 0) > 0
         ? ' <span class="font-semibold text-red-700">(termasuk ' + Number(hints.deleted_count) + ' transaksi DIHAPUS)</span>' : '';
       html =
         '<div class="text-xs sm:text-sm leading-relaxed">' +
-          'Tidak ditemukan untuk <b>&ldquo;' + esc(result.original_query) + '&rdquo;</b> pada filter aktif' + (relaxedText ? ' (' + esc(relaxedText) + ')' : '') + '. ' +
+          'Tidak ditemukan untuk <b>&ldquo;' + esc(result.original_query) + '&rdquo;</b> pada filter aktif' + (activeScopeText ? ' (<b>' + esc(activeScopeText) + '</b>)' : '') + '. ' +
+          'Otomatis ditemukan <b>' + Number(result.total_count) + ' transaksi</b> pada filter <b>Bulan Ini (' + esc(monthLabel) + ')</b>' + delNote + '.' +
+          (detailLine ? '<div class="mt-1 text-xs opacity-90">' + detailLine + '</div>' : '') +
+          '<div class="mt-2 flex flex-wrap gap-2">' +
+            '<button type="button" data-ss-action="apply-bulan-ini" class="px-2.5 py-1 rounded-lg bg-amber-600 text-white text-xs font-medium hover:bg-amber-700">Pindahkan Filter ke Bulan Ini</button>' +
+            '<button type="button" data-ss-action="apply-all" class="px-2.5 py-1 rounded-lg border border-amber-400 bg-white text-amber-900 text-xs hover:bg-amber-100">Lihat Semua Tanggal</button>' +
+          '</div></div>';
+    } else if (result.match_mode === 'fallback_all') {
+      const delNote = Number(hints.deleted_count || 0) > 0
+        ? ' <span class="font-semibold text-red-700">(termasuk ' + Number(hints.deleted_count) + ' transaksi DIHAPUS)</span>' : '';
+      html =
+        '<div class="text-xs sm:text-sm leading-relaxed">' +
+          'Tidak ditemukan untuk <b>&ldquo;' + esc(result.original_query) + '&rdquo;</b> pada filter aktif' + (activeScopeText ? ' (<b>' + esc(activeScopeText) + '</b>)' : '') + '. ' +
           'Otomatis ditemukan <b>' + Number(result.total_count) + ' transaksi</b> pada filter <b>Semua</b>' + delNote + '.' +
           '<div class="mt-1 text-xs opacity-90">' +
             (topKat ? 'Kategori: <b>' + topKat + '</b>' : '') +
@@ -508,7 +635,9 @@
       const actBtn = e.target.closest('[data-ss-action]');
       if (!actBtn) return;
       const act = actBtn.getAttribute('data-ss-action');
-      if (act === 'apply-all' && typeof h.onApplyFilter === 'function') {
+      if (act === 'apply-bulan-ini') {
+        if (typeof global.applyQuickDatePreset === 'function') global.applyQuickDatePreset('bulan_ini');
+      } else if (act === 'apply-all' && typeof h.onApplyFilter === 'function') {
         h.onApplyFilter({ kategori: 'Semua', metode: 'Semua', shipping: 'Semua', clearDate: (result.relaxed_filters || []).indexOf('tanggal') >= 0, showDeleted: (result.relaxed_filters || []).indexOf('show_deleted') >= 0 });
       } else if (act === 'apply-top-kat' && typeof h.onApplyFilter === 'function') {
         h.onApplyFilter({ kategori: result.filter_hints.top_kategori[0].nilai, metode: 'Semua', shipping: 'Semua', clearDate: (result.relaxed_filters || []).indexOf('tanggal') >= 0, showDeleted: (result.relaxed_filters || []).indexOf('show_deleted') >= 0 });
