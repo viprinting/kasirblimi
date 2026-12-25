@@ -1924,16 +1924,60 @@ function _rw2RenderKpiStrip(rows) {
     card('Transaksi Aktif', `${activeCount.toLocaleString('id-ID')} trx`, kpiSub, 'text-slate-800')
   ].join('\n');
 }
+/* KASIR_HIDE_BULAN_INI_V1 */
+function _rw2IsViewingCurrentMonth() {
+  const st = (typeof _riwayatState === 'object' && _riwayatState) ? _riwayatState : {};
+  let curMonthKey = '';
+  if (typeof _getTodayDateKey === 'function') {
+    curMonthKey = String(_getTodayDateKey() || '').trim().slice(0, 7);
+  }
+  if (!/^\d{4}-\d{2}$/.test(curMonthKey)) {
+    try {
+      curMonthKey = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Makassar', year: 'numeric', month: '2-digit' }).format(new Date()).slice(0, 7);
+    } catch (_) {
+      const now = new Date();
+      curMonthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    }
+  }
+  const parts = curMonthKey.split('-');
+  const curY = parseInt(parts[0], 10);
+  const curM = parseInt(parts[1], 10);
+  const lastDay = String(new Date(curY, curM, 0).getDate()).padStart(2, '0');
+  const curStart = `${curMonthKey}-01`;
+  const curEnd = `${curMonthKey}-${lastDay}`;
+
+  const p = String(st.period || '').trim().toLowerCase();
+  const mk = String(st.monthKey || '').trim().slice(0, 7);
+  const ds = String(st.dateStart || '').trim().slice(0, 10);
+  const de = String(st.dateEnd || '').trim().slice(0, 10);
+
+  const matchesFullCurRange = Boolean(ds === curStart && de === curEnd);
+  if (matchesFullCurRange) return true;
+  if (p === 'bulan_ini') {
+    const mkOk = !mk || mk === curMonthKey;
+    const rangeOk = (!ds && !de) || matchesFullCurRange;
+    if (mkOk && rangeOk) return true;
+  }
+  if ((p === 'bulan_lalu' || p === 'month') && mk === curMonthKey && !ds && !de) return true;
+  return false;
+}
 function _rw2RenderEmpty(listEl, pagEl) {
   if (pagEl) pagEl.innerHTML = '';
   const periodLabel = typeof _getPeriodChipLabel === 'function' ? _getPeriodChipLabel() : 'periode ini';
+  const hideCurrentMonthBtn = _rw2IsViewingCurrentMonth();
+  const allBtnClass = hideCurrentMonthBtn
+    ? 'px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold'
+    : 'px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold';
+  const actionButtons = [
+    hideCurrentMonthBtn ? '' : '    <button type="button" onclick="applyQuickDatePreset(\'bulan_ini\')" class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold">Lihat Bulan Ini</button>',
+    `    <button type="button" onclick="applyQuickDatePreset('semua')" class="${allBtnClass}">Tampilkan Semua</button>`
+  ].filter(Boolean).join('\n');
   listEl.innerHTML = [
     '<div class="modern-card p-8 sm:p-10 text-center space-y-3">',
     '  <div class="w-12 h-12 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto"><i data-lucide="inbox" class="w-6 h-6"></i></div>',
     `  <div><p class="text-sm font-black text-slate-700">Belum ada transaksi</p><p class="text-xs text-slate-500 mt-0.5">Tidak ditemukan data pada filter <b>${_rw2Esc(periodLabel)}</b>.</p></div>`,
     '  <div class="flex flex-wrap justify-center gap-2 pt-1">',
-    '    <button type="button" onclick="applyQuickDatePreset(\'bulan_ini\')" class="px-3.5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold">Lihat Bulan Ini</button>',
-    '    <button type="button" onclick="applyQuickDatePreset(\'semua\')" class="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">Tampilkan Semua</button>',
+    actionButtons,
     '  </div>',
     '</div>'
   ].join('\n');
