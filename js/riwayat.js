@@ -853,7 +853,12 @@ async function fetchTransactions(options = {}) {
       p_offset:       0
     };
     _riwayatState._lastRpcParams = Object.assign({}, rpcParams);
-    let { data: rpcRes, error: rpcErr } = await supabaseClient.rpc('get_riwayat_transaksi', rpcParams);
+    /* KASIR_SMART_SEARCH_RIWAYAT_V1 */
+    const _ssCall = (window.KasirSmartSearch && typeof window.KasirSmartSearch.searchRiwayatForHook === 'function')
+      ? await window.KasirSmartSearch.searchRiwayatForHook(supabaseClient, rpcParams, _riwayatState)
+      : await supabaseClient.rpc('get_riwayat_transaksi', rpcParams);
+    if (_ssCall && _ssCall._stale) return _riwayatState.allRows;
+    let { data: rpcRes, error: rpcErr } = _ssCall;
     if (!rpcErr && typeof rpcRes === 'string') {
       try { rpcRes = JSON.parse(rpcRes); } catch (_) {}
     }
@@ -1308,6 +1313,7 @@ function onRiwayatSearchClear() {
   if (input) input.value = '';
   const clearBtn = document.getElementById('rw-search-clear');
   if (clearBtn) clearBtn.classList.add('hidden');
+  if (window.KasirSmartSearch && typeof window.KasirSmartSearch.clearBanner === 'function') window.KasirSmartSearch.clearBanner();
   setFilter('search', '');
 }
 
@@ -4005,3 +4011,63 @@ async function loadMoreRiwayatTransactions(batchSize = 1000) {
     if (typeof hideLoading === 'function') hideLoading();
   }
 }
+
+/* KASIR_SMART_SEARCH_RIWAYAT_V1_BRIDGE */
+window._rwSmartBridge = {
+  getState: function () { return (typeof _riwayatState !== 'undefined') ? _riwayatState : null; },
+  refresh: function (opts) { return (typeof fetchTransactions === 'function') ? fetchTransactions(opts || { showLoading: true, force: true }) : null; },
+  setSearch: function (term) {
+    const val = String(term || '');
+    const inp = document.getElementById('rw-search-input');
+    if (inp) inp.value = val;
+    const clr = document.getElementById('rw-search-clear');
+    if (clr) clr.classList.toggle('hidden', !val.trim());
+    if (typeof _riwayatState === 'object' && _riwayatState) _riwayatState._smartSearchActive = false;
+    if (typeof setFilter === 'function') setFilter('search', val);
+  },
+  resetToAll: function (opts) {
+    const o = opts || {};
+    if (typeof _riwayatState === 'object' && _riwayatState) {
+      _riwayatState._smartSearchActive = false;
+      if ('kategori' in _riwayatState) _riwayatState.kategori = Array.isArray(_riwayatState.kategori) ? [] : 'semua';
+      if ('kategoriFilter' in _riwayatState) _riwayatState.kategoriFilter = Array.isArray(_riwayatState.kategoriFilter) ? [] : 'semua';
+      if ('categories' in _riwayatState) _riwayatState.categories = [];
+      if ('metode' in _riwayatState) _riwayatState.metode = Array.isArray(_riwayatState.metode) ? [] : 'semua';
+      if ('metodeFilter' in _riwayatState) _riwayatState.metodeFilter = Array.isArray(_riwayatState.metodeFilter) ? [] : 'semua';
+      if ('shippingFilter' in _riwayatState) _riwayatState.shippingFilter = 'semua';
+      if ('onlyRevisi' in _riwayatState) _riwayatState.onlyRevisi = false;
+      if ('onlyPiutang' in _riwayatState) _riwayatState.onlyPiutang = false;
+      if ('tokoKode' in _riwayatState && typeof _isRiwayatAdmin === 'function' && _isRiwayatAdmin()) _riwayatState.tokoKode = '';
+      if (o.dateStart || o.dateEnd) {
+        if ('period' in _riwayatState) _riwayatState.period = 'custom';
+        if ('dateStart' in _riwayatState) _riwayatState.dateStart = o.dateStart || '';
+        if ('dateEnd' in _riwayatState) _riwayatState.dateEnd = o.dateEnd || '';
+      } else if (o.clearDate) {
+        if ('period' in _riwayatState) _riwayatState.period = 'semua';
+        if ('dateStart' in _riwayatState) _riwayatState.dateStart = '';
+        if ('dateEnd' in _riwayatState) _riwayatState.dateEnd = '';
+      }
+      if (o.showDeleted && 'showDeleted' in _riwayatState) _riwayatState.showDeleted = true;
+      if (o.kategori && o.kategori !== 'Semua') {
+        if ('kategori' in _riwayatState) _riwayatState.kategori = Array.isArray(_riwayatState.kategori) ? [o.kategori] : o.kategori;
+        if ('kategoriFilter' in _riwayatState) _riwayatState.kategoriFilter = Array.isArray(_riwayatState.kategoriFilter) ? [o.kategori] : o.kategori;
+      }
+      if (o.metode && o.metode !== 'Semua') {
+        if ('metode' in _riwayatState) _riwayatState.metode = Array.isArray(_riwayatState.metode) ? [o.metode] : o.metode;
+        if ('metodeFilter' in _riwayatState) _riwayatState.metodeFilter = Array.isArray(_riwayatState.metodeFilter) ? [o.metode] : o.metode;
+      }
+      if (o.shipping && o.shipping !== 'Semua' && 'shippingFilter' in _riwayatState) _riwayatState.shippingFilter = o.shipping;
+      if (o.search !== undefined) {
+        const sVal = String(o.search || '');
+        const inp = document.getElementById('rw-search-input');
+        if (inp) inp.value = sVal;
+        const clr = document.getElementById('rw-search-clear');
+        if (clr) clr.classList.toggle('hidden', !sVal.trim());
+        if ('search' in _riwayatState) _riwayatState.search = sVal;
+      }
+    }
+    if (typeof _syncRiwayatToolbarState === 'function') _syncRiwayatToolbarState();
+    if (typeof _renderActiveFilterChips === 'function') _renderActiveFilterChips();
+    if (typeof fetchTransactions === 'function') fetchTransactions({ showLoading: true, force: true });
+  }
+};

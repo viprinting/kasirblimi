@@ -3181,3 +3181,103 @@ function _kwBuildPiutangPaginationHtml(totalRows, curPage, totalPages, pageSize,
     '</div>'
   ].join('\n');
 }
+
+
+/* KASIR_SMART_SEARCH_KEUANGAN_V1 */
+(function () {
+  if (window.__kwSmartPatchedV1) return;
+  window.__kwSmartPatchedV1 = true;
+
+  function _kwTriggerView(kind) {
+    if (kind === 'utang' && typeof _renderUtangView === 'function') return _renderUtangView();
+    if (kind === 'piutang' && typeof _renderPiutangView === 'function') return _renderPiutangView();
+    if (typeof _renderKeuanganMenu === 'function') return _renderKeuanganMenu();
+    if (typeof renderKeuangan === 'function') return renderKeuangan();
+  }
+
+  window._kwSmartBridge = {
+    applySearch: function (kind, term) {
+      const val = String(term || '');
+      if (kind === 'utang') {
+        if (typeof _kwSetUtangSearch === 'function') _kwSetUtangSearch(val);
+        else { _keuanganState.utangSearch = val; _kwTriggerView('utang'); }
+      } else {
+        if (typeof _kwSetPiutangSearch === 'function') _kwSetPiutangSearch(val);
+        else { _keuanganState.piutangSearch = val; _kwTriggerView('piutang'); }
+      }
+      const inp = document.querySelector('#menu-container input[type="search"], #menu-container input[placeholder*="Cari" i]');
+      if (inp) inp.value = val;
+    },
+    resetAll: function (kind) {
+      if (kind === 'piutang') {
+        _keuanganState.piutangFilterStatus = 'semua';
+        _keuanganState.piutangDateStart = '';
+        _keuanganState.piutangDateEnd = '';
+        if ('piutangPage' in _keuanganState) _keuanganState.piutangPage = 1;
+        _kwTriggerView('piutang');
+      } else {
+        _keuanganState.utangFilterStatus = 'semua';
+        if ('utangPage' in _keuanganState) _keuanganState.utangPage = 1;
+        _kwTriggerView('utang');
+      }
+    }
+  };
+
+  if (typeof _kwGetFilteredPiutangRows === 'function') {
+    const _origPiutang = _kwGetFilteredPiutangRows;
+    _kwGetFilteredPiutangRows = function () {
+      const res = _origPiutang.apply(this, arguments);
+      const q = String((_keuanganState && _keuanganState.piutangSearch) || '').trim();
+      if (!q || !window.KasirSmartSearch) {
+        if (window.KasirSmartSearch) window.KasirSmartSearch.clearKeuanganBanner('piutang');
+        return res;
+      }
+      if (Array.isArray(res) && res.length > 0) {
+        window.KasirSmartSearch.clearKeuanganBanner('piutang');
+        return res;
+      }
+      const smart = window.KasirSmartSearch.smartFilterLocal(_keuanganState.piutangRows || [], q, {
+        getFields: function (r) { return [r.id, r.id_penjualan, r.pelanggan, r.keterangan, r.status]; },
+        activeFilter: function (r) {
+          if (_keuanganState.piutangFilterStatus === 'belum_lunas' && r.isLunas) return false;
+          if (_keuanganState.piutangFilterStatus === 'lunas' && !r.isLunas) return false;
+          if (_keuanganState.piutangDateStart || _keuanganState.piutangDateEnd) {
+            const ymd = typeof _kwRowYmd === 'function' ? _kwRowYmd(r.waktu) : '';
+            if (!ymd) return false;
+            if (_keuanganState.piutangDateStart && ymd < _keuanganState.piutangDateStart) return false;
+            if (_keuanganState.piutangDateEnd && ymd > _keuanganState.piutangDateEnd) return false;
+          }
+          return true;
+        }
+      });
+      window.KasirSmartSearch.renderKeuanganBanner('piutang', smart, _keuanganState);
+      return smart.items || [];
+    };
+  }
+
+  if (typeof _kwGetFilteredUtangRows === 'function') {
+    const _origUtang = _kwGetFilteredUtangRows;
+    _kwGetFilteredUtangRows = function () {
+      const res = _origUtang.apply(this, arguments);
+      const q = String((_keuanganState && _keuanganState.utangSearch) || '').trim();
+      if (!q || !window.KasirSmartSearch) {
+        if (window.KasirSmartSearch) window.KasirSmartSearch.clearKeuanganBanner('utang');
+        return res;
+      }
+      if (Array.isArray(res) && res.length > 0) {
+        window.KasirSmartSearch.clearKeuanganBanner('utang');
+        return res;
+      }
+      const smart = window.KasirSmartSearch.smartFilterLocal(_keuanganState.utangRows || [], q, {
+        getFields: function (r) { return [r.id, r.id_pembelian, r.supplier, r.keterangan, r.status]; },
+        activeFilter: function (r) {
+          if (_keuanganState.utangFilterStatus === 'belum_lunas' && r.isLunas) return false;
+          if (_keuanganState.utangFilterStatus === 'lunas' && !r.isLunas) return false;
+          return true;
+        }
+      });
+      window.KasirSmartSearch.renderKeuanganBanner('utang', smart, _keuanganState);
+      return smart.items || [];
+    };
+  }
+})();
