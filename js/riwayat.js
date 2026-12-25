@@ -841,6 +841,7 @@ async function fetchTransactions(options = {}) {
       p_limit:        FIRST_BATCH_SIZE,
       p_offset:       0
     };
+    _riwayatState._lastRpcParams = Object.assign({}, rpcParams);
     let { data: rpcRes, error: rpcErr } = await supabaseClient.rpc('get_riwayat_transaksi', rpcParams);
     if (!rpcErr && typeof rpcRes === 'string') {
       try { rpcRes = JSON.parse(rpcRes); } catch (_) {}
@@ -2333,22 +2334,62 @@ function _rw2RenderRingkasan(listEl, pagEl, rows) {
   }
 }
 
+function _rw2IsPurePenjualan(row) {
+  if (!row) return false;
+  if (typeof _rw2IsDeleted === 'function' && _rw2IsDeleted(row)) return false;
+  if (typeof _rw2IsTransfer === 'function' && _rw2IsTransfer(row)) return false;
+  if (typeof _rw2IsPenerimaanPiutang === 'function' && _rw2IsPenerimaanPiutang(row)) return false;
+  const ket = String(row?.keterangan || '');
+  if (/\[DIHAPUS/i.test(ket)) return false;
+  const kat = String(row?.kategori || '').trim().toUpperCase();
+  return kat === 'PENJUALAN';
+}
+
+function _rw2SumDetailJsonItems(items) {
+  if (!Array.isArray(items) || !items.length) return 0;
+  return items.reduce((acc, it) => {
+    const qtyRaw = it?.qty ?? it?.jumlah;
+    const qtyNum = Number(qtyRaw);
+    const qty = (qtyRaw !== undefined && qtyRaw !== null && String(qtyRaw).trim() !== '' && Number.isFinite(qtyNum)) ? qtyNum : 1;
+
+    const hargaRaw = it?.harga ?? it?.harga_satuan ?? it?.price;
+    const hargaNum = Number(hargaRaw);
+    const harga = (hargaRaw !== undefined && hargaRaw !== null && String(hargaRaw).trim() !== '' && Number.isFinite(hargaNum)) ? hargaNum : 0;
+
+    const subRaw = it?.subtotal ?? it?.total;
+    const subNum = Number(subRaw);
+    const hasSub = subRaw !== undefined && subRaw !== null && String(subRaw).trim() !== '' && Number.isFinite(subNum);
+    return acc + (hasSub ? subNum : (qty * harga));
+  }, 0);
+}
+
 function _rw2CalcSalesTurnover(row) {
-  const kat = String(row?.kategori || '').trim().toLowerCase();
-  const tp = String(row?.tipe || '').trim().toUpperCase();
-  const isSales = kat === 'penjualan' || kat.includes('penjualan') || tp === 'PENJUALAN';
+  const isSales = _rw2IsPurePenjualan(row);
+  const masuk = Math.max(0, Number(row?.masuk || 0));
+  const keluar = Math.max(0, Number(row?.keluar || 0));
+
+  // Non-penjualan (Penerimaan Piutang, Pelunasan Piutang, TRANSFER, dll.) tidak dihitung sebagai omset
+  if (!isSales) {
+    return {
+      isSales: false,
+      omset: 0,
+      sisa: 0,
+      masuk,
+      keluar
+    };
+  }
 
   const items = (typeof _parseTrxDetailItems === 'function') ? _parseTrxDetailItems(row) : [];
   const detailObj = (typeof _parseTrxDetailJson === 'function') ? _parseTrxDetailJson(row) : {};
   const billing = (typeof _rw2CalcBilling === 'function') ? _rw2CalcBilling(row, items, detailObj) : null;
-
-  const masuk = Math.max(0, Number(row?.masuk || 0));
-  const keluar = Math.max(0, Number(row?.keluar || 0));
+  const diskon = Math.max(0, Number(row?.diskon ?? billing?.diskon ?? 0));
+  const itemsSum = _rw2SumDetailJsonItems(items);
 
   if (!billing) {
+    const omsetFallback = itemsSum > 0 ? Math.max(0, itemsSum - diskon) : masuk;
     return {
-      isSales,
-      omset: isSales ? masuk : 0,
+      isSales: true,
+      omset: omsetFallback,
       sisa: 0,
       masuk,
       keluar
@@ -2361,31 +2402,127 @@ function _rw2CalcSalesTurnover(row) {
     ? Math.max(0, Number(billing.piutangTotal || 0))
     : 0;
 
+  // Prioritas utama mengikuti detail_json (items_sum - diskon)
   let omset = 0;
-  if (isSales) {
-    if (totalTagihan > 0) {
-      omset = totalTagihan;
-    } else if (piutangTotal > 0) {
-      omset = piutangTotal;
-    } else if (billing.subtotalKotor > 0) {
-      omset = Math.max(0, Number(billing.subtotalKotor) - Number(billing.diskon || 0));
-    } else {
-      omset = masuk + sisa;
-    }
-  } else if (kat === 'pelunasan piutang' || kat.includes('pelunasan')) {
-    // Pelunasan piutang tidak digandakan sebagai penjualan baru pada rekap omset
-    omset = 0;
+  if (itemsSum > 0) {
+    omset = Math.max(0, itemsSum - diskon);
+  } else if (totalTagihan > 0) {
+    omset = totalTagihan;
+  } else if (piutangTotal > 0) {
+    omset = piutangTotal;
+  } else if (billing.subtotalKotor > 0) {
+    omset = Math.max(0, Number(billing.subtotalKotor) - diskon);
   } else {
-    omset = masuk;
+    omset = masuk + sisa;
   }
 
   return {
-    isSales,
+    isSales: true,
     omset,
     sisa,
     masuk,
     keluar
   };
+}
+
+const _rw2OmsetRpcState = {
+  key: '',
+  data: null,
+  fetchedAt: 0,
+  loadingKey: '',
+  errorKey: '',
+  errorMsg: '',
+};
+const _RW2_OMSET_RPC_TTL_MS = 15000;
+
+function _rw2IsEmptyFilterVal(v) {
+  if (v === null || v === undefined) return true;
+  const s = String(v).trim().toLowerCase();
+  return s === '' || s === 'semua' || s === 'all';
+}
+
+function _rw2HasNonEmptyArrayFilter(arr) {
+  if (!Array.isArray(arr) || !arr.length) return false;
+  return arr.some((x) => !_rw2IsEmptyFilterVal(x));
+}
+
+function _rw2GetOmsetRpcRequest(useChunk) {
+  if (useChunk) return null;
+  if (typeof supabaseClient === 'undefined' || !supabaseClient || typeof supabaseClient.rpc !== 'function') return null;
+  const p = _riwayatState._lastRpcParams;
+  if (!p || typeof p !== 'object') return null;
+
+  if (!_rw2IsEmptyFilterVal(p.p_kategori)) return null;
+  if (!_rw2IsEmptyFilterVal(p.p_metode)) return null;
+  if (!_rw2IsEmptyFilterVal(p.p_shipping)) return null;
+  if (p.p_show_deleted) return null;
+  if (p.p_only_revisi) return null;
+
+  if (_rw2HasNonEmptyArrayFilter(_riwayatState.categories)) return null;
+  if (_rw2HasNonEmptyArrayFilter(_riwayatState.methods)) return null;
+  if (!_rw2IsEmptyFilterVal(_riwayatState.tipe)) return null;
+  if (!_rw2IsEmptyFilterVal(_riwayatState.shippingFilter)) return null;
+  if (_riwayatState.onlyRevisi || _riwayatState.onlyPiutang || _riwayatState.showDeleted) return null;
+
+  const isAdm = (typeof _isRiwayatAdmin === 'function') ? _isRiwayatAdmin() : false;
+  if (isAdm) {
+    const wantToko = _rw2IsEmptyFilterVal(_riwayatState.tokoKode) ? '' : String(_riwayatState.tokoKode).trim().toLowerCase();
+    const paramToko = _rw2IsEmptyFilterVal(p.p_toko_kode) ? '' : String(p.p_toko_kode).trim().toLowerCase();
+    if (wantToko !== paramToko) return null;
+  }
+
+  const stSearch = Object.prototype.hasOwnProperty.call(_riwayatState, 'search')
+    ? _riwayatState.search
+    : (Object.prototype.hasOwnProperty.call(_riwayatState, 'searchQuery') ? _riwayatState.searchQuery : null);
+  if (stSearch !== null && String(stSearch || '').trim() !== String(p.p_search || '').trim()) {
+    return null;
+  }
+
+  return {
+    p_start: p.p_start || null,
+    p_end: p.p_end || null,
+    p_toko_kode: p.p_toko_kode || null,
+    p_search: p.p_search || null,
+  };
+}
+
+function _rw2RequestOmsetRpc(rpcReq, cacheKey) {
+  if (_rw2OmsetRpcState.loadingKey === cacheKey) return;
+  if (_rw2OmsetRpcState.errorKey === cacheKey && (Date.now() - _rw2OmsetRpcState.fetchedAt) < _RW2_OMSET_RPC_TTL_MS) return;
+
+  _rw2OmsetRpcState.loadingKey = cacheKey;
+  supabaseClient
+    .rpc('get_omset_penjualan_harian', rpcReq)
+    .then(({ data, error }) => {
+      if (_rw2OmsetRpcState.loadingKey === cacheKey) _rw2OmsetRpcState.loadingKey = '';
+      if (error || !data || data.success === false) {
+        _rw2OmsetRpcState.errorKey = cacheKey;
+        _rw2OmsetRpcState.errorMsg = (error && error.message) || (data && data.error) || 'Gagal memuat RPC omset';
+        _rw2OmsetRpcState.fetchedAt = Date.now();
+        console.warn('[riwayat] fallback lokal omset (RPC gagal):', _rw2OmsetRpcState.errorMsg);
+      } else {
+        _rw2OmsetRpcState.key = cacheKey;
+        _rw2OmsetRpcState.data = data;
+        _rw2OmsetRpcState.errorKey = '';
+        _rw2OmsetRpcState.errorMsg = '';
+        _rw2OmsetRpcState.fetchedAt = Date.now();
+      }
+      if ((_riwayatState.viewMode || 'normal') === 'omset') {
+        const listEl = document.getElementById('riwayat-list-container');
+        const pagEl = document.getElementById('riwayat-pagination-container');
+        const curRows = Array.isArray(_riwayatState.filteredRows) ? _riwayatState.filteredRows : [];
+        if (listEl && curRows.length) {
+          _rw2RenderOmset(listEl, pagEl, curRows);
+        }
+      }
+    })
+    .catch((err) => {
+      if (_rw2OmsetRpcState.loadingKey === cacheKey) _rw2OmsetRpcState.loadingKey = '';
+      _rw2OmsetRpcState.errorKey = cacheKey;
+      _rw2OmsetRpcState.errorMsg = String((err && err.message) || err || 'Error jaringan');
+      _rw2OmsetRpcState.fetchedAt = Date.now();
+      console.warn('[riwayat] fallback lokal omset (exception):', _rw2OmsetRpcState.errorMsg);
+    });
 }
 
 function _rw2RenderOmset(listEl, pagEl, rows) {
@@ -2405,30 +2542,73 @@ function _rw2RenderOmset(listEl, pagEl, rows) {
   const endIdx = Math.min(totalRows, startIdx + chunkSize);
   const activeRows = useChunk ? rows.slice(startIdx, endIdx) : rows;
 
-  const byDay = new Map();
+  const rpcReq = _rw2GetOmsetRpcRequest(useChunk);
+  const firstId = rows[0]?.id || '';
+  const cacheKey = rpcReq
+    ? JSON.stringify([rpcReq.p_start, rpcReq.p_end, rpcReq.p_toko_kode, rpcReq.p_search, firstId])
+    : '';
+
+  const hasFreshRpc = Boolean(
+    rpcReq &&
+    _rw2OmsetRpcState.data &&
+    _rw2OmsetRpcState.key === cacheKey &&
+    (Date.now() - _rw2OmsetRpcState.fetchedAt) < _RW2_OMSET_RPC_TTL_MS
+  );
+  if (rpcReq && !hasFreshRpc) {
+    _rw2RequestOmsetRpc(rpcReq, cacheKey);
+  }
+  const useRpcData = Boolean(rpcReq && _rw2OmsetRpcState.data && _rw2OmsetRpcState.key === cacheKey);
+
+  let days = [];
   let totalPenjualan = 0;
   let totalSisaPiutang = 0;
   let salesTrxCount = 0;
+  let totalPiutangReceipt = 0;
 
-  activeRows.forEach((r) => {
-    if (_rw2IsDeleted(r) || _rw2IsTransfer(r)) return;
-    const calc = _rw2CalcSalesTurnover(r);
-    if (!calc.isSales && calc.omset <= 0) return;
+  if (useRpcData) {
+    const rpcData = _rw2OmsetRpcState.data;
+    totalPenjualan = Math.max(0, Number(rpcData.total_omset || 0));
+    totalSisaPiutang = Math.max(0, Number(rpcData.total_sisa_piutang || 0));
+    salesTrxCount = Math.max(0, Number(rpcData.total_nota || 0));
+    totalPiutangReceipt = Math.max(0, Number(rpcData.total_penerimaan_piutang || 0));
 
-    const dk = _toLocalDateKey(r.waktu) || 'Tanpa Tanggal';
-    totalPenjualan += calc.omset;
-    totalSisaPiutang += calc.sisa;
-    if (calc.isSales) salesTrxCount++;
+    const dailyArr = Array.isArray(rpcData.daily) ? rpcData.daily : [];
+    days = dailyArr
+      .map((d) => ({
+        dk: String(d?.tgl_wita || 'Tanpa Tanggal'),
+        count: Math.max(0, Number(d?.jml_nota || 0)),
+        salesCount: Math.max(0, Number(d?.jml_nota || 0)),
+        omset: Math.max(0, Number(d?.omset_penjualan || 0)),
+        sisa: Math.max(0, Number(d?.sisa_piutang_sekarang || 0)),
+      }))
+      .filter((d) => d.salesCount > 0 || d.omset > 0)
+      .sort((a, b) => b.dk.localeCompare(a.dk));
+  } else {
+    const byDay = new Map();
+    activeRows.forEach((r) => {
+      if (_rw2IsDeleted(r) || _rw2IsTransfer(r)) return;
+      if (typeof _rw2IsPenerimaanPiutang === 'function' && _rw2IsPenerimaanPiutang(r)) {
+        totalPiutangReceipt += Math.max(0, Number(r?.masuk || 0));
+        return;
+      }
+      if (!_rw2IsPurePenjualan(r)) return;
+      const calc = _rw2CalcSalesTurnover(r);
+      if (!calc.isSales) return;
 
-    const dObj = byDay.get(dk) || { dk, count: 0, salesCount: 0, omset: 0, sisa: 0 };
-    dObj.count++;
-    if (calc.isSales) dObj.salesCount++;
-    dObj.omset += calc.omset;
-    dObj.sisa += calc.sisa;
-    byDay.set(dk, dObj);
-  });
+      const dk = _toLocalDateKey(r.waktu) || 'Tanpa Tanggal';
+      totalPenjualan += calc.omset;
+      totalSisaPiutang += calc.sisa;
+      salesTrxCount++;
 
-  const days = Array.from(byDay.values()).sort((a, b) => b.dk.localeCompare(a.dk));
+      const dObj = byDay.get(dk) || { dk, count: 0, salesCount: 0, omset: 0, sisa: 0 };
+      dObj.count++;
+      dObj.salesCount++;
+      dObj.omset += calc.omset;
+      dObj.sisa += calc.sisa;
+      byDay.set(dk, dObj);
+    });
+    days = Array.from(byDay.values()).sort((a, b) => b.dk.localeCompare(a.dk));
+  }
 
   const daySizeRaw = Number(_riwayatState.omsetDayPageSize);
   const dayPageSize = Number.isFinite(daySizeRaw) && daySizeRaw >= 0 ? (daySizeRaw === 0 ? 0 : Math.max(10, daySizeRaw)) : 30;
@@ -2443,7 +2623,7 @@ function _rw2RenderOmset(listEl, pagEl, rows) {
     '<div class="flex items-center justify-between gap-3 py-2.5 border-b border-slate-100 last:border-0 text-xs">',
     '  <div class="min-w-0">',
     `    <span class="font-bold text-slate-700">${_rw2Esc(typeof _formatShortDateLabel === 'function' ? _formatShortDateLabel(d.dk) : d.dk)}</span>`,
-    `    <span class="text-[10px] text-slate-400 ml-1.5">(${d.salesCount || d.count} nota)</span>`,
+    `    <span class="text-[10px] text-slate-400 ml-1.5">(${Number(d.salesCount || 0).toLocaleString('id-ID')} nota)</span>`,
     d.sisa > 0 ? `    <span class="ml-1.5 px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 text-[10px] font-bold">Sisa ${_rw2Esc(_rw2Rp(d.sisa, false))}</span>` : '',
     '  </div>',
     '  <div class="font-mono tabular-nums text-right shrink-0">',
@@ -2452,9 +2632,12 @@ function _rw2RenderOmset(listEl, pagEl, rows) {
     '</div>'
   ].join('\n')).join('');
 
-  const noticeHtml = useChunk
-    ? `<div class="modern-card px-3.5 py-2 border border-amber-200 bg-amber-50 text-[11px] font-bold text-amber-800">Omset halaman ${curChunkPage}/${totalChunkPages}: transaksi ${(startIdx + 1).toLocaleString('id-ID')}–${endIdx.toLocaleString('id-ID')} dari ${totalRows.toLocaleString('id-ID')}. KPI di atas tetap total keseluruhan.</div>`
-    : '';
+  let noticeHtml = '';
+  if (useChunk) {
+    noticeHtml = `<div class="modern-card px-3.5 py-2 border border-amber-200 bg-amber-50 text-[11px] font-bold text-amber-800">Omset halaman ${curChunkPage}/${totalChunkPages}: transaksi ${(startIdx + 1).toLocaleString('id-ID')}–${endIdx.toLocaleString('id-ID')} dari ${totalRows.toLocaleString('id-ID')} trx.</div>`;
+  } else if (!useRpcData && rpcReq && _rw2OmsetRpcState.loadingKey === cacheKey) {
+    noticeHtml = `<div class="modern-card px-3.5 py-2 border border-blue-200 bg-blue-50 text-[11px] font-bold text-blue-700">Menghitung total penjualan penuh dari Supabase RPC (sementara dari ${totalRows.toLocaleString('id-ID')} trx yang termuat)...</div>`;
+  }
 
   const dayHeader = (!useChunk && totalDayPages > 1)
     ? `Omset Penjualan Harian (Hal ${curDayPage}/${totalDayPages} • ${days.length.toLocaleString('id-ID')} hari)`
@@ -2469,6 +2652,7 @@ function _rw2RenderOmset(listEl, pagEl, rows) {
     '      <div class="text-right font-mono tabular-nums">',
     `        <span class="text-xs font-black text-emerald-700">Total Penjualan: ${_rw2Esc(_rw2Rp(totalPenjualan))}</span>`,
     totalSisaPiutang > 0 ? `        <span class="block text-[10px] font-bold text-amber-700">Termasuk piutang belum lunas: ${_rw2Esc(_rw2Rp(totalSisaPiutang, false))}</span>` : '',
+    totalPiutangReceipt > 0 ? `        <span class="block text-[10px] font-semibold text-slate-400">Di luar omset — Penerimaan piutang: ${_rw2Esc(_rw2Rp(totalPiutangReceipt, false))}</span>` : '',
     '      </div>',
     '    </div>',
     dayRows || '<p class="text-xs text-slate-400">Belum ada data penjualan.</p>',
@@ -2486,6 +2670,23 @@ function _rw2RenderOmset(listEl, pagEl, rows) {
         extraHtml: `<button type="button" onclick="setOmsetScope('all')" class="px-2.5 py-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold">Semua (${totalRows.toLocaleString('id-ID')})</button>`,
         showAlways: true
       });
+    } else if (useRpcData) {
+      const dStart = days.length > 0 ? ((curDayPage - 1) * (dayPageSize || days.length) + 1) : 0;
+      const dEnd = dayPageSize > 0 ? Math.min(days.length, curDayPage * dayPageSize) : days.length;
+      pagEl.innerHTML = _rw2BuildPagBarHtml({
+        page: curDayPage,
+        totalPages: totalDayPages,
+        totalLabel: totalDayPages > 1
+          ? `Omset Harian ${dStart}–${dEnd} dari ${days.length.toLocaleString('id-ID')} hari (${salesTrxCount.toLocaleString('id-ID')} nota penuh • Supabase RPC)`
+          : `Total lengkap ${salesTrxCount.toLocaleString('id-ID')} nota (${days.length.toLocaleString('id-ID')} hari • Supabase RPC)`,
+        pageSize: dayPageSize,
+        pageSizeOptions: days.length > 30 ? [30, 60, 100, 1000, 0] : [],
+        zeroLabel: 'Semua hari',
+        onPageFn: 'setOmsetDayPage',
+        onSizeFn: 'setOmsetDayPageSize',
+        extraHtml: '',
+        showAlways: true
+      });
     } else if (totalDayPages > 1 || canChunk) {
       const toggleBtn = canChunk
         ? `<button type="button" onclick="setOmsetScope('chunk')" class="px-2.5 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold">Per 1.000 trx (${totalChunkPages} hal)</button>`
@@ -2496,8 +2697,8 @@ function _rw2RenderOmset(listEl, pagEl, rows) {
         page: curDayPage,
         totalPages: totalDayPages,
         totalLabel: totalDayPages > 1
-          ? `Omset Harian ${dStart}–${dEnd} dari ${days.length.toLocaleString('id-ID')} hari (${totalRows.toLocaleString('id-ID')} trx)`
-          : `Total gabungan ${totalRows.toLocaleString('id-ID')} transaksi (${days.length.toLocaleString('id-ID')} hari, cocok KPI)`,
+          ? `Omset Harian ${dStart}–${dEnd} dari ${days.length.toLocaleString('id-ID')} hari (${salesTrxCount.toLocaleString('id-ID')} nota)`
+          : `Filter lokal aktif: ${salesTrxCount.toLocaleString('id-ID')} nota dari ${totalRows.toLocaleString('id-ID')} trx`,
         pageSize: dayPageSize,
         pageSizeOptions: days.length > 30 ? [30, 60, 100, 1000, 0] : [],
         zeroLabel: 'Semua hari',
@@ -3335,6 +3536,215 @@ async function submitTrxRevisi(idx) {
   await fetchTransactions({ force: true, showLoading: false });
 }
 
+function _rw2GetPaymentMethodsForRefund(preferredMethod) {
+  const list = [];
+  const pushVal = (v) => {
+    const s = String(v || '').trim();
+    if (!s) return;
+    if (!list.some((x) => x.toLowerCase() === s.toLowerCase())) list.push(s);
+  };
+  pushVal(preferredMethod);
+  const sources = [
+    window.METODE_PEMBAYARAN,
+    window.metodePembayaran,
+    window.APP_SETTINGS?.metode_pembayaran,
+    window.appSettings?.metode_pembayaran,
+    window._appSettings?.metode_pembayaran,
+  ];
+  sources.forEach((src) => {
+    if (Array.isArray(src)) {
+      src.forEach((item) => {
+        if (typeof item === 'string') pushVal(item);
+        else if (item && typeof item === 'object') pushVal(item.nama || item.name || item.metode || item.kode);
+      });
+    }
+  });
+  document.querySelectorAll('select option').forEach((opt) => {
+    const txt = String(opt.textContent || '').trim();
+    if (/cash|tunai|rekening|bank|bca|bri|bni|mandiri|qris|ewallet|e-wallet|dana|ovo|gopay|shopee/i.test(txt)) {
+      pushVal(txt);
+    }
+  });
+  ['Cash', 'Rekening', 'Transfer Bank', 'QRIS'].forEach(pushVal);
+  return list;
+}
+
+async function _rw2RefreshAfterPaidDelete() {
+  if (typeof closeGeneralModal === 'function') {
+    try { closeGeneralModal(); } catch (_) {}
+  }
+  if (typeof window.fetchBalances === 'function') {
+    try { await window.fetchBalances({ silent: true }); } catch (_) {}
+  }
+  if (typeof fetchTransactions === 'function') {
+    await fetchTransactions({ force: true, showLoading: false });
+  }
+}
+
+async function _rw2RunPaidDeleteModal(row, previewData) {
+  if (!window.Swal || typeof window.Swal.fire !== 'function') {
+    throw new Error('SweetAlert2 tidak tersedia untuk dialog penghapusan transaksi terbayar.');
+  }
+  const trxId = String(row?.id || previewData?.id || '').trim();
+  const prev = previewData || {};
+  const namaPelanggan = String(prev.nama_pelanggan || row?.subjek || 'Pelanggan').trim();
+  const totalTerbayar = Math.max(0, Number(prev.total_uang_terbayar || 0));
+  const dpTrx = Math.max(0, Number(prev.dp_trx_masuk || 0));
+  const dpPiutang = Math.max(0, Number(prev.dp_piutang || 0));
+  const pelunasanRef = Math.max(0, Number(prev.pelunasan_ref || 0));
+  const sisaPiutangLain = Math.max(0, Number(prev.total_sisa_piutang_lain || 0));
+  const jmlNotaLain = Math.max(0, Number(prev.jml_nota_piutang_lain || 0));
+  const saldoDeposit = Math.max(0, Number(prev.saldo_deposit_sekarang || 0));
+  const metodeDpAsal = String(prev.metode_dp_asal || row?.metode || '').trim();
+  const needDpMethod = dpTrx > 0 && !metodeDpAsal;
+
+  const methods = _rw2GetPaymentMethodsForRefund(metodeDpAsal);
+  const methodOptionsHtml = methods.map((m) => {
+    const sel = (metodeDpAsal && metodeDpAsal.toLowerCase() === m.toLowerCase()) ? ' selected' : '';
+    return `<option value="${_rw2Esc(m)}"${sel}>${_rw2Esc(m)}</option>`;
+  }).join('');
+
+  const defaultMode = sisaPiutangLain > 0 ? 'ITERUSKAN_PIUTANG' : 'DEPOSIT';
+  const lockOption2 = sisaPiutangLain > 0;
+
+  const html = [
+    '<div class="text-left space-y-3 text-xs">',
+    `  <div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900">`,
+    `    <div class="font-bold">Nota ${_rw2Esc(trxId)} sudah memiliki pembayaran</div>`,
+    `    <div class="text-[11px] mt-0.5">Pelanggan: <b>${_rw2Esc(namaPelanggan)}</b> • Total Terbayar: <b>${_rw2Esc(_rw2Rp(totalTerbayar))}</b></div>`,
+    `    <div class="text-[10px] text-amber-800 mt-0.5">DP Trx: ${_rw2Esc(_rw2Rp(dpTrx, false))} • DP Piutang: ${_rw2Esc(_rw2Rp(dpPiutang, false))} • Pelunasan: ${_rw2Esc(_rw2Rp(pelunasanRef, false))}</div>`,
+    '  </div>',
+    '  <div class="grid grid-cols-2 gap-2 text-[11px]">',
+    `    <div class="p-2 rounded-lg bg-slate-50 border border-slate-200"><span class="text-slate-500 block">Sisa Piutang Lain</span><b>${_rw2Esc(_rw2Rp(sisaPiutangLain))}</b> <span class="text-slate-400">(${jmlNotaLain} nota)</span></div>`,
+    `    <div class="p-2 rounded-lg bg-slate-50 border border-slate-200"><span class="text-slate-500 block">Deposit Saat Ini</span><b>${_rw2Esc(_rw2Rp(saldoDeposit))}</b></div>`,
+    '  </div>',
+    '  <div class="space-y-1.5">',
+    '    <label class="flex items-start gap-2 p-2.5 rounded-xl border border-slate-200 cursor-pointer">',
+    `      <input type="radio" name="rw2-del-mode" value="ITERUSKAN_PIUTANG" ${defaultMode === 'ITERUSKAN_PIUTANG' ? 'checked' : ''} class="mt-0.5">`,
+    '      <span><b>Opsi 1: Teruskan ke Sisa Piutang (FIFO)</b><span class="block text-[10px] text-slate-500">Potong nota piutang terlama dulu; kelebihan bisa masuk deposit atau refund.</span></span>',
+    '    </label>',
+    `    <label class="flex items-start gap-2 p-2.5 rounded-xl border border-slate-200 ${lockOption2 ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}">`,
+    `      <input type="radio" name="rw2-del-mode" value="DEPOSIT" ${defaultMode === 'DEPOSIT' ? 'checked' : ''} ${lockOption2 ? 'disabled' : ''} class="mt-0.5">`,
+    '      <span><b>Opsi 2A: Masukkan ke Deposit Pelanggan</b><span class="block text-[10px] text-slate-500">Aktif bila tidak ada sisa piutang lain.</span></span>',
+    '    </label>',
+    `    <label class="flex items-start gap-2 p-2.5 rounded-xl border border-slate-200 ${lockOption2 ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}">`,
+    `      <input type="radio" name="rw2-del-mode" value="REFUND" ${lockOption2 ? 'disabled' : ''} class="mt-0.5">`,
+    '      <span><b>Opsi 2B: Pengembalian Dana (Refund Kas Keluar)</b><span class="block text-[10px] text-slate-500">Aktif bila tidak ada sisa piutang lain.</span></span>',
+    '    </label>',
+    '  </div>',
+    '  <div id="rw2-del-surplus-wrap" class="space-y-1">',
+    '    <label class="block text-[11px] font-semibold text-slate-700">Jika uang melebihi sisa piutang (Opsi 1)</label>',
+    '    <select id="rw2-del-surplus" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs">',
+    '      <option value="DEPOSIT">Masuk Deposit Pelanggan</option>',
+    '      <option value="REFUND">Pengembalian Dana (Refund)</option>',
+    '    </select>',
+    '  </div>',
+    '  <div id="rw2-del-refund-wrap" class="space-y-1 hidden">',
+    '    <label class="block text-[11px] font-semibold text-slate-700">Dompet / Rekening Keluar (Refund)</label>',
+    `    <select id="rw2-del-metode-refund" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs">${methodOptionsHtml}</select>`,
+    '  </div>',
+    needDpMethod ? [
+      '  <div class="space-y-1">',
+      '    <label class="block text-[11px] font-semibold text-rose-700">Dompet DP Asal (wajib, metode kosong)</label>',
+      `    <select id="rw2-del-metode-dp" class="w-full px-2.5 py-1.5 rounded-lg border border-rose-300 text-xs">${methodOptionsHtml}</select>`,
+      '  </div>'
+    ].join('\n') : '',
+    '  <label class="flex items-center gap-2 text-[11px] text-slate-700 pt-1">',
+    '    <input type="checkbox" id="rw2-del-restock" checked>',
+    '    <span>Kembalikan stok barang ke gudang/toko</span>',
+    '  </label>',
+    '  <div class="space-y-1">',
+    '    <label class="block text-[11px] font-semibold text-slate-700">Catatan / Alasan Pembatalan</label>',
+    '    <input id="rw2-del-note" type="text" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs" placeholder="Contoh: Barang kembali / batal order">',
+    '  </div>',
+    '</div>'
+  ].join('\n');
+
+  const res = await window.Swal.fire({
+    title: 'Hapus Transaksi Terbayar',
+    html,
+    width: 490,
+    showCancelButton: true,
+    confirmButtonText: 'Proses & Hapus',
+    cancelButtonText: 'Batal',
+    confirmButtonColor: '#e11d48',
+    didOpen: () => {
+      const popup = window.Swal.getPopup();
+      if (!popup) return;
+      const syncUi = () => {
+        const mode = popup.querySelector('input[name="rw2-del-mode"]:checked')?.value || defaultMode;
+        const surplus = popup.querySelector('#rw2-del-surplus')?.value || 'DEPOSIT';
+        const surplusWrap = popup.querySelector('#rw2-del-surplus-wrap');
+        const refundWrap = popup.querySelector('#rw2-del-refund-wrap');
+        if (surplusWrap) surplusWrap.classList.toggle('hidden', mode !== 'ITERUSKAN_PIUTANG');
+        const showRefund = (mode === 'REFUND') || (mode === 'ITERUSKAN_PIUTANG' && surplus === 'REFUND');
+        if (refundWrap) refundWrap.classList.toggle('hidden', !showRefund);
+      };
+      popup.querySelectorAll('input[name="rw2-del-mode"]').forEach((el) => el.addEventListener('change', syncUi));
+      popup.querySelector('#rw2-del-surplus')?.addEventListener('change', syncUi);
+      syncUi();
+    },
+    preConfirm: () => {
+      const popup = window.Swal.getPopup();
+      const mode = popup.querySelector('input[name="rw2-del-mode"]:checked')?.value || defaultMode;
+      const kelebihanMode = popup.querySelector('#rw2-del-surplus')?.value || 'DEPOSIT';
+      const metodeRefund = popup.querySelector('#rw2-del-metode-refund')?.value || null;
+      const metodeDpAsal = popup.querySelector('#rw2-del-metode-dp')?.value || (metodeDpAsal || null);
+      const kembalikanStok = Boolean(popup.querySelector('#rw2-del-restock')?.checked);
+      const catatan = String(popup.querySelector('#rw2-del-note')?.value || '').trim() || 'Batal transaksi terbayar';
+      if (mode !== 'ITERUSKAN_PIUTANG' && sisaPiutangLain > 0) {
+        window.Swal.showValidationMessage(`Pelanggan masih memiliki sisa piutang ${_rw2Rp(sisaPiutangLain)}. Pilih Opsi 1.`);
+        return false;
+      }
+      return { mode, kelebihanMode, metodeRefund, metodeDpAsal, kembalikanStok, catatan };
+    }
+  });
+
+  if (!res.isConfirmed || !res.value) return;
+  const v = res.value;
+
+  if (typeof showLoading === 'function') showLoading('Memproses pembatalan transaksi terbayar...');
+  let data = null;
+  let rpcErr = null;
+  try {
+    const out = await supabaseClient.rpc('hapus_penjualan_terbayar', {
+      p_id: trxId,
+      p_catatan: v.catatan,
+      p_mode: v.mode,
+      p_kelebihan_mode: v.kelebihanMode,
+      p_metode_refund: v.metodeRefund,
+      p_metode_dp_asal: v.metodeDpAsal,
+      p_kembalikan_stok: v.kembalikanStok,
+      p_wajib_kosong_piutang: true,
+    });
+    data = out?.data || null;
+    rpcErr = out?.error || null;
+  } catch (e) {
+    rpcErr = e;
+  } finally {
+    if (typeof hideLoading === 'function') hideLoading();
+  }
+
+  if (rpcErr || (data && data.success === false)) {
+    const msg = String(rpcErr?.message || data?.error || rpcErr || 'Gagal memproses pembatalan.');
+    if (typeof toast === 'function') toast('error', msg);
+    return;
+  }
+
+  await _rw2RefreshAfterPaidDelete();
+
+  const parts = [`Terbayar: ${_rw2Rp(data?.total_uang_terbayar || totalTerbayar)}`];
+  if (Number(data?.nominal_ke_piutang || 0) > 0) parts.push(`Ke Piutang: ${_rw2Rp(data.nominal_ke_piutang)}`);
+  if (Number(data?.nominal_ke_deposit || 0) > 0) parts.push(`Deposit: ${_rw2Rp(data.nominal_ke_deposit)}`);
+  if (Number(data?.nominal_refund || 0) > 0) parts.push(`Refund: ${_rw2Rp(data.nominal_refund)}`);
+
+  if (window.Swal && typeof window.Swal.fire === 'function') {
+    await window.Swal.fire({ icon: 'success', title: 'Transaksi Dibatalkan', text: parts.join(' • ') });
+  } else if (typeof toast === 'function') {
+    toast('success', parts.join(' • '));
+  }
+}
+
 async function deleteTransactionSoft(idx) {
   const r = (_riwayatState.filteredRows || [])[idx];
   if (!r || !supabaseClient) return;
@@ -3343,6 +3753,15 @@ async function deleteTransactionSoft(idx) {
   if (katUpper === 'DIHAPUS') {
     if (typeof toast === 'function') toast('warning', 'Transaksi ini sudah berstatus DIHAPUS.');
     return;
+  }
+  if (katUpper === 'PENJUALAN' && typeof supabaseClient.rpc === 'function') {
+    try {
+      const { data: prev, error: prevErr } = await supabaseClient.rpc('preview_hapus_penjualan_terbayar', { p_id: r.id });
+      if (!prevErr && prev && prev.success && prev.is_paid) {
+        await _rw2RunPaidDeleteModal(r, prev);
+        return;
+      }
+    } catch (_) {}
   }
   const extraHint = katUpper === 'TRANSFER SALDO'
     ? ' Kedua sisi transfer (-OUT & -IN) akan ikut ditandai DIHAPUS.'
@@ -3384,6 +3803,10 @@ async function deleteTransactionSoft(idx) {
   }
   if (rpcErr) {
     const msg = String(rpcErr.message || rpcErr || 'Gagal menghapus transaksi.');
+    if (/PENJUALAN_SUDAH_TERBAYAR/i.test(msg)) {
+      await _rw2RunPaidDeleteModal(r, { nama_pelanggan: r.subjek || '', metode_dp_asal: r.metode || '' });
+      return;
+    }
     if (window.Swal && typeof window.Swal.fire === 'function' && /resi_(import|return)_log/i.test(msg)) {
       await window.Swal.fire({ title: 'Tidak bisa dihapus langsung', text: msg, icon: 'warning', confirmButtonText: 'Mengerti' });
     } else if (typeof toast === 'function') {
