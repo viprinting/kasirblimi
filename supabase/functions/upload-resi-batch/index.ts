@@ -297,10 +297,114 @@ async function callGeminiVision(params: {
   return JSON.parse(cleaned) as Record<string, unknown>;
 }
 
+function isRealTrackingCode(raw: unknown): string {
+  const code = normCode(raw);
+  if (!code || code.length < 8 || code.length > 48) return "";
+  if (/^IMG-[A-Z0-9]{6,}$/i.test(code)) return "";
+  if (/:\/\//.test(code)) return "";
+  if (!/\d/.test(code)) return "";
+  return code;
+}
+
+function hasTransaksiCodeMatch(rawKet: string, code: string): boolean {
+  const upperKet = String(rawKet || "").toUpperCase();
+  const upperCode = normCode(code);
+  if (!upperKet || !upperCode) return false;
+  if (/^\d+$/.test(upperCode)) {
+    const escaped = upperCode.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?<![0-9])${escaped}(?![0-9])`).test(upperKet);
+  }
+  if (upperKet.includes(upperCode)) return true;
+  const compactKet = upperKet.replace(/[^A-Z0-9]/g, "");
+  const compactCode = upperCode.replace(/[^A-Z0-9]/g, "");
+  return compactCode.length >= 10 && compactKet.includes(compactCode);
+}
+
+const SKIP_TRX_DUP_KATEGORI = new Set([
+  "DIHAPUS",
+  "PENERIMAAN PIUTANG",
+  "TRANSFER SALDO",
+  "BAYAR UTANG",
+]);
+
+async function findExistingResiInTransaksi(
+  supabase: ReturnType<typeof createClient>,
+  opts: { platform?: string; noPesanan?: string; noResi?: string | null },
+): Promise<{ reason: string; source: "transaksi"; existing: Record<string, unknown> } | null> {
+  const candidates = Array.from(
+    new Set([isRealTrackingCode(opts.noResi), isRealTrackingCode(opts.noPesanan)].filter(Boolean)),
+  );
+  if (!candidates.length) return null;
+
+  const orFilters: string[] = [];
+  for (const code of candidates) {
+    const cleanLike = code.replace(/[,()*%_\\]/g, "");
+    if (cleanLike.length >= 8) {
+      orFilters.push(`keterangan.ilike.%${cleanLike}%`);
+    }
+    const noDash = cleanLike.replace(/-/g, "");
+    if (noDash.length >= 8 && noDash !== cleanLike) {
+      orFilters.push(`keterangan.ilike.%${noDash}%`);
+    }
+    const prefixSplit = noDash.match(/^([A-Z]{2,8})(\d{8,}[A-Z0-9]*)$/);
+    if (prefixSplit && prefixSplit[2].length >= 8) {
+      orFilters.push(`keterangan.ilike.%${prefixSplit[2]}%`);
+    } else if (/^\d{6}[A-Z0-9]{6,}$/.test(noDash)) {
+      orFilters.push(`keterangan.ilike.%${noDash.slice(6)}%`);
+    }
+  }
+  const uniqueFilters = Array.from(new Set(orFilters));
+  if (!uniqueFilters.length) return null;
+
+  try {
+    const { data, error } = await supabase
+      .from("transaksi")
+      .select("id, kategori, keterangan, waktu")
+      .or(uniqueFilters.join(","))
+      .neq("kategori", "DIHAPUS")
+      .order("waktu", { ascending: false })
+      .limit(50);
+
+    if (error || !Array.isArray(data) || !data.length) {
+      if (error) console.warn("[upload-resi-batch] cek transaksi error:", error.message);
+      return null;
+    }
+
+    for (const row of data as Array<Record<string, unknown>>) {
+      const kat = String(row.kategori || "").trim().toUpperCase();
+      if (SKIP_TRX_DUP_KATEGORI.has(kat)) continue;
+      const ket = String(row.keterangan || "");
+      if (/\[DIHAPUS/i.test(ket)) continue;
+
+      const matchedCode = candidates.find((c) => hasTransaksiCodeMatch(ket, c));
+      if (matchedCode) {
+        return {
+          reason: "DUPLICATE_RESI",
+          source: "transaksi",
+          existing: {
+            id: row.id ?? null,
+            platform: opts.platform || null,
+            no_pesanan: opts.noPesanan || null,
+            no_resi: opts.noResi || null,
+            status: "TERINPUT_TRANSAKSI",
+            transaksi_id: row.id ?? null,
+            kategori: row.kategori ?? null,
+            matched_code: matchedCode,
+            created_at: row.waktu ?? null,
+          },
+        };
+      }
+    }
+  } catch (err) {
+    console.warn("[upload-resi-batch] cek transaksi exception:", err);
+  }
+  return null;
+}
+
 async function findExistingResi(
   supabase: ReturnType<typeof createClient>,
   opts: { sha256?: string; platform?: string; noPesanan?: string; noResi?: string | null },
-) {
+): Promise<{ reason: string; source: "resi_import_log" | "transaksi"; existing: Record<string, unknown> } | null> {
   if (opts.sha256) {
     const { data } = await supabase
       .from("resi_import_log")
@@ -317,7 +421,7 @@ async function findExistingResi(
           try { await supabase.from("resi_import_log").delete().eq("id", cancelId); } catch (_) {}
         }
       } else {
-        return { reason: "DUPLICATE_FILE", existing: data };
+        return { reason: "DUPLICATE_FILE", source: "resi_import_log", existing: data };
       }
     }
   }
@@ -338,7 +442,7 @@ async function findExistingResi(
           try { await supabase.from("resi_import_log").delete().eq("id", cancelId); } catch (_) {}
         }
       } else {
-        return { reason: "DUPLICATE_RESI", existing: data };
+        return { reason: "DUPLICATE_RESI", source: "resi_import_log", existing: data };
       }
     }
   }
@@ -360,10 +464,17 @@ async function findExistingResi(
           try { await supabase.from("resi_import_log").delete().eq("id", cancelId); } catch (_) {}
         }
       } else {
-        return { reason: "DUPLICATE_RESI", existing: data };
+        return { reason: "DUPLICATE_RESI", source: "resi_import_log", existing: data };
       }
     }
   }
+
+  const dupTrx = await findExistingResiInTransaksi(supabase, {
+    platform: opts.platform,
+    noPesanan: opts.noPesanan,
+    noResi: opts.noResi,
+  });
+  if (dupTrx) return dupTrx;
 
   return null;
 }
@@ -674,7 +785,9 @@ Deno.serve(async (req) => {
           payload: {
             ok: true,
             status: dupResi.reason,
-            message: `Resi sudah ada di database (status: ${dupResi.existing.status}).`,
+            message: dupResi.source === "transaksi"
+              ? `Sudah terinput di transaksi ${String(dupResi.existing.transaksi_id || "-")} (${String(dupResi.existing.matched_code || dupResi.existing.no_resi || dupResi.existing.no_pesanan || "-")}, kategori: ${String(dupResi.existing.kategori || "TRANSAKSI")}).`
+              : `Resi sudah ada di database (status: ${dupResi.existing.status}).`,
             existing: dupResi.existing,
             parsed: opts.parsed,
             parse_source: opts.parseSource,
@@ -898,10 +1011,15 @@ Deno.serve(async (req) => {
         };
       });
 
-      const dupMap = new Map<number, { reason: string; existing: Record<string, unknown> }>();
+      const dupMap = new Map<number, { reason: string; source: "resi_import_log" | "transaksi"; existing: Record<string, unknown> }>();
       for (const s of normSlots) {
-        if (s.sha256) {
-          const dupFile = await findExistingResi(supabase, { sha256: s.sha256 });
+        const hintCode = isRealTrackingCode(s.qrHint);
+        if (s.sha256 || hintCode) {
+          const dupFile = await findExistingResi(supabase, {
+            sha256: s.sha256 || undefined,
+            noResi: hintCode || undefined,
+            noPesanan: hintCode || undefined,
+          });
           if (dupFile) dupMap.set(s.slot, dupFile);
         }
       }
@@ -914,7 +1032,9 @@ Deno.serve(async (req) => {
             slot: s.slot,
             ok: true,
             status: d.reason,
-            message: `Foto/halaman yang sama sudah ada (${d.existing.no_resi || d.existing.no_pesanan}, status: ${d.existing.status}).`,
+            message: d.source === "transaksi"
+              ? `Sudah terinput di transaksi ${String(d.existing.transaksi_id || "-")} (${String(d.existing.matched_code || d.existing.no_resi || d.existing.no_pesanan || "-")}).`
+              : `Foto/halaman yang sama sudah ada (${d.existing.no_resi || d.existing.no_pesanan}, status: ${d.existing.status}).`,
             existing: d.existing,
             parse_source: "ai_grid",
           };
@@ -973,7 +1093,9 @@ Deno.serve(async (req) => {
             slot: s.slot,
             ok: true,
             status: d.reason,
-            message: `Foto/halaman yang sama sudah ada (${d.existing.no_resi || d.existing.no_pesanan}, status: ${d.existing.status}).`,
+            message: d.source === "transaksi"
+              ? `Sudah terinput di transaksi ${String(d.existing.transaksi_id || "-")} (${String(d.existing.matched_code || d.existing.no_resi || d.existing.no_pesanan || "-")}).`
+              : `Foto/halaman yang sama sudah ada (${d.existing.no_resi || d.existing.no_pesanan}, status: ${d.existing.status}).`,
             existing: d.existing,
             parse_source: "ai_grid",
           });
@@ -1045,13 +1167,20 @@ Deno.serve(async (req) => {
         );
       }
 
-      if (sha256) {
-        const dupFile = await findExistingResi(supabase, { sha256 });
+      const singleHintCode = isRealTrackingCode(qrHint);
+      if (sha256 || singleHintCode) {
+        const dupFile = await findExistingResi(supabase, {
+          sha256: sha256 || undefined,
+          noResi: singleHintCode || undefined,
+          noPesanan: singleHintCode || undefined,
+        });
         if (dupFile) {
           return jsonRes({
             ok: true,
             status: dupFile.reason,
-            message: `Foto/halaman yang sama sudah ada (${dupFile.existing.no_resi || dupFile.existing.no_pesanan}, status: ${dupFile.existing.status}).`,
+            message: dupFile.source === "transaksi"
+              ? `Sudah terinput di transaksi ${String(dupFile.existing.transaksi_id || "-")} (${String(dupFile.existing.matched_code || dupFile.existing.no_resi || dupFile.existing.no_pesanan || "-")}).`
+              : `Foto/halaman yang sama sudah ada (${dupFile.existing.no_resi || dupFile.existing.no_pesanan}, status: ${dupFile.existing.status}).`,
             existing: dupFile.existing,
           });
         }
