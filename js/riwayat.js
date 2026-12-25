@@ -1770,6 +1770,18 @@ function _rw2RowIdxById(idOrRow) {
   return rows.findIndex((r) => String(r?.id ?? '') === String(idOrRow ?? ''));
 }
 
+function _rw2RpcTotalNota(rows) {
+  if ((_riwayatState.viewMode || 'normal') !== 'omset') return null;
+  if (typeof _rw2OmsetRpcState === 'undefined' || !_rw2OmsetRpcState || !_rw2OmsetRpcState.data) return null;
+  const rpcReq = typeof _rw2GetOmsetRpcRequest === 'function' ? _rw2GetOmsetRpcRequest(false) : null;
+  if (!rpcReq) return null;
+  const firstId = (Array.isArray(rows) && rows[0]?.id) ? rows[0].id : '';
+  const expectedKey = JSON.stringify([rpcReq.p_start, rpcReq.p_end, rpcReq.p_toko_kode, rpcReq.p_search, firstId]);
+  if (_rw2OmsetRpcState.key !== expectedKey) return null;
+  const totalNota = Number(_rw2OmsetRpcState.data.total_nota);
+  return Number.isFinite(totalNota) && totalNota >= 0 ? totalNota : null;
+}
+
 function _rw2RenderKpiStrip(rows) {
   const el = document.getElementById('riwayat-kpi-strip');
   if (!el) return;
@@ -1797,11 +1809,16 @@ function _rw2RenderKpiStrip(rows) {
     '</div>'
   ].join('\n');
 
+  const _rpcNota = _rw2RpcTotalNota(rows);
+  const _kpiCount = _rpcNota !== null ? _rpcNota : activeCount;
+  const _kpiSub = _rpcNota !== null
+    ? (revisiCount > 0 ? `${revisiCount} perlu revisi • total RPC` : 'total lengkap RPC')
+    : (revisiCount > 0 ? `${revisiCount} perlu revisi` : `${rows.length} baris tampil`);
   el.innerHTML = [
     card('Pemasukan', _rw2Rp(totalMasuk), 'Tanpa transfer & hapus', 'text-emerald-600'),
     card('Pengeluaran', _rw2Rp(totalKeluar), 'Tanpa transfer & hapus', 'text-rose-600'),
     card('Arus Bersih', _rw2Rp(net), net >= 0 ? 'Surplus periode ini' : 'Defisit periode ini', net >= 0 ? 'text-blue-600' : 'text-rose-600'),
-    card('Transaksi Aktif', `${activeCount} trx`, revisiCount > 0 ? `${revisiCount} perlu revisi` : `${rows.length} baris tampil`, 'text-slate-800')
+    card('Transaksi Aktif', `${_kpiCount} trx`, _kpiSub, 'text-slate-800')
   ].join('\n');
 }
 
