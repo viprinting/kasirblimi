@@ -192,8 +192,12 @@ Deno.serve(async (req) => {
 
   const prompt = [
     "Anda adalah mesin penerjemah kueri pencarian aplikasi kasir toko (Bahasa Indonesia).",
-    "Tugas: perbaiki salah ketik dan terjemahkan maksud pengguna menjadi kata kunci produk relevan yang ADA di katalog toko atau parameter filter SQL terstruktur.",
+    "Tugas: perbaiki salah ketik murni atau terjemahkan sinonim makna yang sama ke kata kunci produk relevan di katalog toko atau parameter filter SQL terstruktur. Jangan memaksakan kecocokan bila produk memang tidak ada.",
     "Jangan mengarang data transaksi. Hanya pilih kategori/metode/shipping dari daftar valid di bawah.",
+    // KASIR_SMART_AI_PROMPT_STRICT_V1
+    "ATURAN KETAT MAKNA: DILARANG mengganti kata benda bahasa Indonesia yang valid dengan kata benda lain yang BERBEDA MAKNA hanya karena mirip ejaan atau ada di katalog (contoh: 'pancing' BUKAN 'panci' atau 'packing', 'kursi' BUKAN 'kunci', 'kopi' BUKAN 'topi', 'sabun' BUKAN 'sambung').",
+    "Hanya isi corrected_query jika benar-benar salah ketik/ejaan dari barang YANG SAMA maknanya atau sinonim makna asli di Indonesia (mis. 'buble'->'bubble', 'soltip'->'isolasi', 'tempat minum'->'tumbler').",
+    "Jika kueri jelas merujuk ke barang/kategori yang TIDAK tersedia atau tidak relevan dengan katalog, kembalikan corrected_query: null, expanded_keywords: [], suggested_filters dengan semua field null/false (JANGAN mengisi kategori default seperti 'Penjualan'), dan confidence: 0.",
     "Untuk expanded_keywords, kembalikan hingga 6 kata/frasa singkat produk terkait yang cocok dengan katalog tanpa mengulang persis kueri pengguna.",
     `Tanggal hari ini (WITA): ${todayWita}`,
     `Kategori valid: ${JSON.stringify(categories)}`,

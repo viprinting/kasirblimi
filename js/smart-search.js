@@ -361,10 +361,43 @@
     } catch (_) { return null; }
   }
 
+  /* KASIR_SMART_AI_GUARD_V1 */
+  function _consonantSkeleton(s) {
+    return String(s == null ? '' : s)
+      .toLowerCase()
+      .replace(/[aeiou\s\-/|(),.0-9]+/g, '')
+      .replace(/(.)\1+/g, '$1');
+  }
+
+  function _isSuspiciousAiSwap(origQuery, candTerm) {
+    const q = norm(origQuery);
+    const qToks = q.split(/[^a-z0-9]+/).filter(Boolean);
+    if (qToks.length !== 1 || qToks[0].length < 5) return false;
+    const qt = qToks[0];
+    const cToks = norm(candTerm).split(/[^a-z0-9]+/).filter((t) => t.length >= 3);
+    if (!cToks.length) return false;
+    for (let i = 0; i < cToks.length; i++) {
+      const ct = cToks[i];
+      if (ct === qt) return false;
+      if (typeof strictTokenMatchScore === 'function' && strictTokenMatchScore(qt, ct) > 0) return false;
+    }
+    const cq = _consonantSkeleton(qt);
+    for (let i = 0; i < cToks.length; i++) {
+      const ct = cToks[i];
+      const d = dlDistance(qt, ct);
+      const sim = dlSimilarity(qt, ct);
+      if (d <= 2 && sim >= 0.65) {
+        const cc = _consonantSkeleton(ct);
+        if (dlDistance(cq, cc) >= 2) return true;
+      }
+    }
+    return false;
+  }
+
   async function callSmartSearchAI(supabaseClient, query, dict) {
     if (!supabaseClient || !navigator.onLine) return { _error: 'Sedang offline - pencarian AI memerlukan koneksi internet.' };
-    const relS = findLocalSuggestions(query, dict.subjects, 25, 0.25).map((x) => x.term);
-    const relP = findLocalSuggestions(query, dict.products, 25, 0.25).map((x) => x.term);
+    const relS = findLocalSuggestions(query, dict.subjects, 25, 0.65, true).map((x) => x.term);
+    const relP = findLocalSuggestions(query, dict.products, 25, 0.65, true).map((x) => x.term);
     const subjectsForAI = Array.from(new Set(relS.concat(dict.subjects || []))).slice(0, 80);
     const productsForAI = Array.from(new Set(relP.concat(dict.products || []))).slice(0, 150);
     const todayWita = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Makassar' });
@@ -608,16 +641,26 @@
           const qNorm = norm(q);
           const seenTerms = Object.create(null);
           const terms = [];
-          [ai.corrected_query].concat(ai.expanded_keywords || []).forEach((raw) => {
-            const s = String(raw || '').trim();
-            const n = norm(s);
-            if (!n || seenTerms[n]) return;
-            if (!hasStructured && n === qNorm) return;
-            seenTerms[n] = true;
-            terms.push(s);
-          });
+          const _badCorrected = Boolean(ai.corrected_query && _isSuspiciousAiSwap(q, ai.corrected_query));
+          const _rejAiTerms = [];
+          if (_badCorrected) {
+            _rejAiTerms.push(String(ai.corrected_query).trim());
+          } else {
+            [ai.corrected_query].concat(ai.expanded_keywords || []).forEach((raw) => {
+              const s = String(raw || '').trim();
+              const n = norm(s);
+              if (!n || seenTerms[n]) return;
+              if (!hasStructured && n === qNorm) return;
+              if (_isSuspiciousAiSwap(q, s)) { _rejAiTerms.push(s); return; }
+              seenTerms[n] = true;
+              terms.push(s);
+            });
+          }
           if (terms.length > 6) terms.length = 6;
-          if (terms.length === 0 && hasStructured) terms.push(null);
+          if (terms.length === 0 && _rejAiTerms.length > 0) {
+            aiNotice = 'AI sempat menyarankan "' + _rejAiTerms.join(', ') + '", namun ditolak otomatis karena berbeda kata/makna dari "' + q + '".';
+            if (!isNatural && !isResiOrNumeric(q) && typeof markSessionEmpty === 'function') markSessionEmpty(q);
+          } else if (terms.length === 0 && hasStructured) terms.push(null);
           else if (terms.length === 0) terms.push(q);
 
           const matchedTerms = [];
@@ -693,7 +736,9 @@
             );
           }
           const triedLabel = terms.filter(Boolean).join(', ') || 'filter terstruktur';
-          aiNotice = ai.reason_id ? ('AI mencoba "' + triedLabel + '" (' + ai.reason_id + '), namun belum ada transaksi yang cocok.') : ('AI mencoba "' + triedLabel + '", namun belum ada transaksi yang cocok.');
+          if (!aiNotice) {
+            aiNotice = ai.reason_id ? ('AI mencoba "' + triedLabel + '" (' + ai.reason_id + '), namun belum ada transaksi yang cocok.') : ('AI mencoba "' + triedLabel + '", namun belum ada transaksi yang cocok.');
+          }
         } else if (ai && !isNatural && !isResiOrNumeric(q)) {
           markSessionEmpty(q);
           saveSynonymCacheSafe(
@@ -1414,7 +1459,7 @@
   }
 
   global.KasirSmartSearch = {
-    version: '20261226-loadux1',
+    version: '20261226-aiguard1',
     searchRiwayatSmart, searchRiwayatForHook, afterRiwayatRender, clearBanner,
     smartFilterLocal, renderKeuanganBanner, clearKeuanganBanner,
     findLocalSuggestions, dlDistance, dlSimilarity, getDictionary
