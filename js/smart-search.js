@@ -174,10 +174,10 @@
 
   async function callSmartSearchAI(supabaseClient, query, dict) {
     if (!supabaseClient || !navigator.onLine) return { _error: 'Sedang offline - pencarian AI memerlukan koneksi internet.' };
-    const relS = findLocalSuggestions(query, dict.subjects, 40, 0.25).map((x) => x.term);
-    const relP = findLocalSuggestions(query, dict.products, 40, 0.25).map((x) => x.term);
-    const subjectsForAI = relS.length >= 10 ? relS : Array.from(new Set(relS.concat((dict.subjects || []).slice(0, 40)))).slice(0, 60);
-    const productsForAI = relP.length >= 10 ? relP : Array.from(new Set(relP.concat((dict.products || []).slice(0, 40)))).slice(0, 60);
+    const relS = findLocalSuggestions(query, dict.subjects, 25, 0.25).map((x) => x.term);
+    const relP = findLocalSuggestions(query, dict.products, 25, 0.25).map((x) => x.term);
+    const subjectsForAI = Array.from(new Set(relS.concat(dict.subjects || []))).slice(0, 80);
+    const productsForAI = Array.from(new Set(relP.concat(dict.products || []))).slice(0, 150);
     const todayWita = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Makassar' });
     try {
       const { data, error } = await supabaseClient.functions.invoke('smart-search-ai', {
@@ -281,7 +281,7 @@
       p_offset: rpcParams.p_offset || 0,
       p_shipping: rpcParams.p_shipping == null ? null : rpcParams.p_shipping,
       p_auto_fallback: opts.autoFallback !== false,
-      p_fuzzy_threshold: opts.fuzzyThreshold == null ? 0.32 : opts.fuzzyThreshold
+      p_fuzzy_threshold: opts.fuzzyThreshold == null ? 0.65 : opts.fuzzyThreshold
     };
 
     const activePeriodLabel = getActivePeriodLabel();
@@ -585,6 +585,23 @@
           'Resi <b>&ldquo;' + esc(result.original_query) + '&rdquo;</b> belum tercatat di Riwayat Transaksi, tetapi ditemukan di daftar <b>Resi Pending</b>.' +
           (info ? '<div class="mt-1 text-xs opacity-90">' + esc(info) + '</div>' : '') +
           '<div class="mt-1 text-xs opacity-80">Buka menu <b>Penjualan &rarr; Scan / Cek Pending E-Commerce</b> untuk memproses resi ini.</div></div>';
+    } else if (result.match_mode === 'synonym_match') {
+      boxClass = 'bg-emerald-50 border-emerald-300 text-emerald-900';
+      const synList = Array.isArray(result.synonym_terms) ? result.synonym_terms : [];
+      const synChips = synList.slice(0, 8).map((t) =>
+        '<button type="button" data-ss-term="' + esc(t) + '" class="px-2.5 py-0.5 rounded-full border border-emerald-300 bg-white text-emerald-800 text-xs hover:bg-emerald-100">' +
+        esc(t) + '</button>'
+      ).join(' ');
+      html =
+        '<div class="text-xs sm:text-sm leading-relaxed">' +
+          'Tidak ada hasil persis untuk <b>&ldquo;' + esc(result.original_query) + '&rdquo;</b>. Menampilkan <b>' + Number(result.total_count) + ' transaksi</b> produk terkait.' +
+          (topKat ? '<div class="mt-1 text-xs opacity-90">Ditemukan di: <b>' + topKat + '</b>' + (rangeText ? ' &middot; ' + esc(rangeText) : '') + '</div>' : '') +
+          '<div class="mt-2 flex flex-wrap items-center justify-between gap-2">' +
+            '<div class="flex flex-wrap items-center gap-1.5">' + (synChips ? '<span class="text-xs opacity-75">Kata terkait:</span>' + synChips : '') + '</div>' +
+            '<button type="button" data-ss-action="ask-ai" class="px-2.5 py-1 rounded-lg bg-emerald-700 text-white text-xs font-medium hover:bg-emerald-800 shrink-0">Bukan ini? Cari dengan AI</button>' +
+          '</div>' +
+          (result.ai_notice ? '<div class="text-[11px] text-amber-700 mt-1">' + esc(result.ai_notice) + '</div>' : '') +
+        '</div>';
     } else if (result.match_mode === 'fuzzy_prediction' || result.match_mode === 'fuzzy_local') {
       boxClass = 'bg-indigo-50 border-indigo-300 text-indigo-900';
       const chips = (result.suggestions || []).map((s) =>
@@ -595,7 +612,11 @@
         '<div class="text-xs sm:text-sm leading-relaxed">' +
           'Tidak ada hasil persis untuk <b>&ldquo;' + esc(result.original_query) + '&rdquo;</b>. Menampilkan prediksi untuk <b>&ldquo;' + esc(result.predicted_term) + '&rdquo;</b> (<b>' + Number(result.total_count) + ' transaksi</b>).' +
           (topKat ? '<div class="mt-1 text-xs opacity-90">Ditemukan di: <b>' + topKat + '</b>' + (rangeText ? ' &middot; ' + esc(rangeText) : '') + '</div>' : '') +
-          (chips ? '<div class="mt-2 flex flex-wrap items-center gap-1.5"><span class="text-xs opacity-75">Mungkin maksud Anda:</span>' + chips + '</div>' : '') +
+          '<div class="mt-2 flex flex-wrap items-center justify-between gap-2">' +
+            '<div class="flex flex-wrap items-center gap-1.5">' + (chips ? '<span class="text-xs opacity-75">Mungkin maksud Anda:</span>' + chips : '') + '</div>' +
+            '<button type="button" data-ss-action="ask-ai" class="px-2.5 py-1 rounded-lg bg-indigo-700 text-white text-xs font-medium hover:bg-indigo-800 shrink-0">Bukan ini? Cari dengan AI</button>' +
+          '</div>' +
+          (result.ai_notice ? '<div class="text-[11px] text-amber-700 mt-1">' + esc(result.ai_notice) + '</div>' : '') +
         '</div>';
     } else if (result.match_mode === 'ai_prediction') {
       boxClass = 'bg-teal-50 border-teal-300 text-teal-900';
@@ -617,7 +638,7 @@
       boxClass = 'bg-slate-50 border-slate-300 text-slate-700';
       html =
         '<div class="text-xs sm:text-sm flex flex-wrap items-center justify-between gap-2">' +
-          '<div><span>Tidak ditemukan hasil untuk <b>&ldquo;' + esc(result.original_query) + '&rdquo;</b> di seluruh filter (termasuk pencarian typo &amp; transaksi terhapus).</span>' +
+          '<div><span>Tidak ditemukan hasil untuk <b>&ldquo;' + esc(result.original_query) + '&rdquo;</b> di seluruh filter (termasuk sinonim produk, pencarian typo &amp; transaksi terhapus).</span>' +
           (result.ai_notice ? '<div class="text-[11px] text-amber-700 mt-1">' + esc(result.ai_notice) + '</div>' : '') + '</div>' +
           '<button type="button" data-ss-action="ask-ai" class="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-medium hover:bg-slate-900 shrink-0">Cari dengan AI</button></div>';
     }
@@ -788,7 +809,7 @@
   }
 
   global.KasirSmartSearch = {
-    version: '20261226-smart1',
+    version: '20261226-intent1',
     searchRiwayatSmart, searchRiwayatForHook, afterRiwayatRender, clearBanner,
     smartFilterLocal, renderKeuanganBanner, clearKeuanganBanner,
     findLocalSuggestions, dlDistance, dlSimilarity, getDictionary
