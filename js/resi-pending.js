@@ -311,6 +311,7 @@ function mountResiScanBar() {
 
   _resiIcons(slot);
   if (typeof window.syncRemoteScannerBarUI === 'function') window.syncRemoteScannerBarUI();
+  if (typeof window._syncPjOrderRefLock === 'function') window._syncPjOrderRefLock();
 }
 
 function bukaScannerResi() {
@@ -337,14 +338,19 @@ function clearLinkedPendingResi(options = {}) {
   const prev = window._activePendingResi;
   const had = Boolean(prev);
   window._activePendingResi = null;
-  if (had && !options.silent && prev.is_manual) {
+  if (had && !options.silent) {
+    const fallbackTag = prev.note_tag || (prev.no_pesanan
+      ? ('[' + (prev.platform || 'ECOM') + '] Pesanan ' + prev.no_pesanan + (prev.no_resi ? ' | Resi ' + prev.no_resi : ''))
+      : '');
     const noteEl = document.getElementById('pj-catatan');
-    if (noteEl && prev.note_tag) {
-      noteEl.value = _stripManualResiNoteTag(noteEl.value, prev.note_tag);
+    if (noteEl && fallbackTag) {
+      noteEl.value = _stripManualResiNoteTag(noteEl.value, fallbackTag);
     }
     const refEl = document.getElementById('pj-metode-ref-input');
-    const prevRef = String(prev.no_pesanan || prev.no_resi || '').trim();
-    if (refEl && prevRef && String(refEl.value || '').trim().toUpperCase() === prevRef.toUpperCase()) {
+    const prevRefs = [prev.no_pesanan, prev.no_resi]
+      .map((v) => String(v || '').trim().toUpperCase())
+      .filter(Boolean);
+    if (refEl && prevRefs.length && prevRefs.includes(String(refEl.value || '').trim().toUpperCase())) {
       refEl.value = '';
     }
   }
@@ -2237,15 +2243,23 @@ async function applyPendingResiToForm() {
   if (typeof renderCartRows === 'function') renderCartRows();
   if (typeof calcTotal === 'function') calcTotal();
 
+  const autoNoteTag = '[' + (resi.platform || 'ECOM') + '] Pesanan ' + resi.no_pesanan + (resi.no_resi ? ' | Resi ' + resi.no_resi : '');
+  if (window._activePendingResi) {
+    window._activePendingResi.note_tag = autoNoteTag;
+  }
   const noteEl = document.getElementById('pj-catatan');
   if (noteEl) {
-    noteEl.value = '[' + (resi.platform || 'ECOM') + '] Pesanan ' + resi.no_pesanan + (resi.no_resi ? ' | Resi ' + resi.no_resi : '');
+    noteEl.value = autoNoteTag;
   }
 
   const refEl = document.getElementById('pj-metode-ref-input');
-  if (refEl && !refEl.value) {
-    refEl.value = resi.no_pesanan || '';
+  if (refEl) {
+    const isLockedOrderRef = refEl.readOnly || (typeof window._isPjOrderRefMethod === 'function' && window._isPjOrderRefMethod());
+    if (!refEl.value || isLockedOrderRef) {
+      refEl.value = resi.no_pesanan || resi.no_resi || '';
+    }
   }
+  if (typeof window._syncPjOrderRefLock === 'function') window._syncPjOrderRefLock();
 
   const scanInput = document.getElementById('resi-scan-input');
   if (scanInput) scanInput.value = '';
@@ -2485,7 +2499,7 @@ window.applyPendingResiToForm = applyPendingResiToForm;
 window.confirmOwnResiPackOnly = confirmOwnResiPackOnly;
 window.confirmLinkedPendingResi = confirmLinkedPendingResi;
 window.clearLinkedPendingResi = clearLinkedPendingResi;
-window.applyManualResiToForm = applyManualResiToForm;
+// applyManualResiToForm sengaja tidak diekspor ke window agar tidak bisa dipanggil manual dari Console.
 window.filterResiConfirmStock = filterResiConfirmStock;
 window.selectResiConfirmStock = selectResiConfirmStock;
 window.selectResiConfirmStockByPos = selectResiConfirmStockByPos;

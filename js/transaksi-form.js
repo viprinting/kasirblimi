@@ -126,6 +126,97 @@ function _getActivePaymentMeta(radioName) {
   return { rawValue, metodeDb, butuhRef, labelRef };
 }
 
+const _PJ_ORDER_REF_METHOD_RE = /(pesanan|order|resi|shopee|tiktok|tokopedia|lazada|ecom)/i;
+const _PJ_MANUAL_ORDER_TEXT_RE = /(?:\b(?:no\.?\s*(?:pesanan|order|resi)|nomor\s*(?:pesanan|order|resi)|order\s*id)\b|\b(?:pesanan|order|resi)\s*[:#=-]\s*(?=[a-z0-9-]*\d)[a-z0-9-]{6,}\b|\b(?:pesanan|order|resi)\s+(?!\d+(?:pcs|lbr|lembar|box|dus|rim|cm|mm|kg|gr|gram|ml|liter|set|lusin|kodi|pak|pack|unit|buah|bh|btg|batang|rol|roll|biji)\b)(?=[a-z0-9]*\d)[a-z0-9]{8,}\b|\[(?:SHOPEE|TIKTOK|TOKOPEDIA|LAZADA|ECOM)(?:\s+MANUAL)?\]|\bSPXID[A-Z0-9]{6,}\b|(?:^|[^A-Z0-9])2[4-9](?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?=[A-Z0-9]*[A-Z])(?=[A-Z0-9]*\d)[A-Z0-9]{7,10}(?![A-Z0-9]))/i;
+
+function _isPjOrderRefMethod(metaArg) {
+  const meta = metaArg || (typeof _getActivePaymentMeta === 'function' ? _getActivePaymentMeta('pj-metode') : {});
+  const lbl = String(meta?.labelRef || meta?.label_referensi || document.getElementById('pj-metode-ref-label')?.textContent || '');
+  const raw = String(meta?.rawValue || meta?.kode || meta?.nama || '');
+  return _PJ_ORDER_REF_METHOD_RE.test(lbl) || _PJ_ORDER_REF_METHOD_RE.test(raw);
+}
+
+function _pjGetAllowedAutoOrderCodes() {
+  const active = (typeof window !== 'undefined' && window._activePendingResi) ? window._activePendingResi : null;
+  if (!active) return [];
+  return [active.no_pesanan, active.no_resi]
+    .map((v) => String(v || '').trim().toUpperCase())
+    .filter(Boolean);
+}
+
+function _pjHasManualOrderText(rawText) {
+  let text = String(rawText || '').trim();
+  if (!text) return false;
+  const active = (typeof window !== 'undefined' && window._activePendingResi) ? window._activePendingResi : null;
+  const stripLiteral = (src, needle) => {
+    const n = String(needle || '').trim();
+    if (!n) return src;
+    const esc = n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return src.replace(new RegExp(esc, 'gi'), ' ');
+  };
+  if (active) {
+    const fallbackTag = active.no_pesanan
+      ? ('[' + (active.platform || 'ECOM') + '] Pesanan ' + active.no_pesanan + (active.no_resi ? ' | Resi ' + active.no_resi : ''))
+      : '';
+    if (active.note_tag) text = stripLiteral(text, active.note_tag);
+    if (fallbackTag) text = stripLiteral(text, fallbackTag);
+    if (active.no_pesanan && String(active.no_pesanan).trim().length >= 5) text = stripLiteral(text, active.no_pesanan);
+    if (active.no_resi && String(active.no_resi).trim().length >= 5) text = stripLiteral(text, active.no_resi);
+  }
+  return _PJ_MANUAL_ORDER_TEXT_RE.test(text);
+}
+
+function _syncPjOrderRefLock() {
+  const refEl = document.getElementById('pj-metode-ref-input');
+  if (!refEl) return;
+  if (refEl.dataset.origPlaceholder === undefined) {
+    refEl.dataset.origPlaceholder = refEl.getAttribute('placeholder') || '';
+  }
+  const isOrderRef = _isPjOrderRefMethod();
+  const isEditNow = (typeof editMode !== 'undefined' && Boolean(editMode));
+  if (isOrderRef) {
+    refEl.readOnly = true;
+    refEl.tabIndex = -1;
+    refEl.placeholder = 'Terisi otomatis dari Scan Resi / Daftar Pending';
+    refEl.classList.add('bg-slate-100', 'text-slate-600', 'cursor-not-allowed', 'select-none');
+    refEl.classList.remove('bg-slate-50', 'bg-white');
+    if (!isEditNow) {
+      const allowed = _pjGetAllowedAutoOrderCodes();
+      const curVal = String(refEl.value || '').trim().toUpperCase();
+      if (curVal && !allowed.includes(curVal)) {
+        refEl.value = allowed[0] || '';
+      } else if (!curVal && allowed[0]) {
+        refEl.value = allowed[0];
+      }
+    }
+  } else {
+    refEl.readOnly = false;
+    refEl.tabIndex = 0;
+    refEl.placeholder = refEl.dataset.origPlaceholder || '';
+    refEl.classList.remove('bg-slate-100', 'text-slate-600', 'cursor-not-allowed', 'select-none');
+    refEl.classList.add('bg-slate-50');
+  }
+}
+
+window._isPjOrderRefMethod = _isPjOrderRefMethod;
+window._syncPjOrderRefLock = _syncPjOrderRefLock;
+
+if (typeof document !== 'undefined' && !window._pjOrderRefLockBound) {
+  window._pjOrderRefLockBound = true;
+  document.addEventListener('change', (e) => {
+    if (e && e.target && e.target.name === 'pj-metode') {
+      _syncPjOrderRefLock();
+      setTimeout(_syncPjOrderRefLock, 0);
+      setTimeout(_syncPjOrderRefLock, 60);
+    }
+  });
+  document.addEventListener('focusin', (e) => {
+    if (e && e.target && e.target.id === 'pj-metode-ref-input') {
+      _syncPjOrderRefLock();
+    }
+  });
+}
+
 function _isShopeeOrRefRequired(radioName, refInputId) {
   const meta = _getActivePaymentMeta(radioName);
   const refEl = document.getElementById(refInputId);
@@ -849,14 +940,48 @@ function _validatePenjualanForm() {
     }
   }
 
+  _syncPjOrderRefLock();
+  const isEditNow = (typeof editMode !== 'undefined' && Boolean(editMode));
   const refCheck = _isShopeeOrRefRequired('pj-metode', 'pj-metode-ref-input');
+  const isOrderRef = _isPjOrderRefMethod(refCheck.meta);
+  const refInput = document.getElementById('pj-metode-ref-input');
   if (!refCheck.ok) {
     if (typeof toast === 'function') {
-      toast('warning', `${refCheck.meta.labelRef} wajib diisi untuk metode ${refCheck.meta.rawValue}.`);
+      toast(
+        'warning',
+        isOrderRef
+          ? 'Nomor pesanan terisi otomatis. Scan resi atau pilih dari Daftar Resi Pending terlebih dahulu.'
+          : `${refCheck.meta.labelRef} wajib diisi untuk metode ${refCheck.meta.rawValue}.`
+      );
     }
-    const refInput = document.getElementById('pj-metode-ref-input');
-    if (refInput) refInput.focus();
+    if (refInput && !isOrderRef) refInput.focus();
     return null;
+  }
+  if (!isEditNow) {
+    if (isOrderRef && refCheck.refValue) {
+      const allowedCodes = _pjGetAllowedAutoOrderCodes();
+      if (!allowedCodes.includes(refCheck.refValue.toUpperCase())) {
+        if (refInput) refInput.value = allowedCodes[0] || '';
+        if (typeof toast === 'function') {
+          toast('warning', 'Nomor pesanan hanya boleh terisi otomatis dari Scan Resi atau Daftar Resi Pending.');
+        }
+        return null;
+      }
+    } else if (!isOrderRef && refCheck.refValue && _pjHasManualOrderText(refCheck.refValue)) {
+      if (typeof toast === 'function') {
+        toast('warning', 'Nomor pesanan/resi tidak boleh diketik manual di kolom referensi.');
+      }
+      if (refInput) refInput.focus();
+      return null;
+    }
+    const catatanEl = document.getElementById('pj-catatan');
+    if (catatanEl && _pjHasManualOrderText(catatanEl.value)) {
+      if (typeof toast === 'function') {
+        toast('warning', 'Nomor pesanan/resi hanya boleh masuk otomatis dari Scan Resi atau Daftar Resi Pending (bukan diketik di Catatan).');
+      }
+      catatanEl.focus();
+      return null;
+    }
   }
 
   const zeroPriceItems = summary.items.filter((it) => Number(it.harga || 0) <= 0);
