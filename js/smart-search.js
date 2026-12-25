@@ -550,10 +550,18 @@
     const rows = Array.isArray(res.rows) ? res.rows : [];
     if (rows.length > 0 && results) {
       const listTxt = listEl ? String(listEl.textContent || '') : '';
-      const listLooksEmpty = !listEl || /belum ada transaksi|tidak ditemukan data/i.test(listTxt) || listEl.children.length === 0;
+      const listLooksEmpty = !listEl || /belum ada transaksi|tidak ditemukan data|tidak ada transaksi yang cocok|tidak ditemukan hasil/i.test(listTxt) || listEl.children.length === 0;
       const firstId = String((rows[0] && rows[0].id) || '');
       const alreadyShown = Boolean(firstId && listEl && listTxt.includes(firstId));
-      if (listLooksEmpty || !alreadyShown) renderFallbackRows(results, rows, res.total_count);
+      /* KASIR_CLEAN_SEARCH_EMPTY_V1 */
+      if (listLooksEmpty || !alreadyShown) {
+        renderFallbackRows(results, rows, res.total_count);
+        if (listEl && listLooksEmpty) {
+          listEl.innerHTML = '';
+          const _ssPagEl = document.getElementById('riwayat-pagination-container');
+          if (_ssPagEl) _ssPagEl.innerHTML = '';
+        }
+      }
       else { results.innerHTML = ''; results.classList.add('hidden'); }
     } else if (results) {
       results.innerHTML = ''; results.classList.add('hidden');

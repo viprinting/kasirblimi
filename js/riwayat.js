@@ -1924,6 +1924,7 @@ function _rw2RenderKpiStrip(rows) {
     card('Transaksi Aktif', `${activeCount.toLocaleString('id-ID')} trx`, kpiSub, 'text-slate-800')
   ].join('\n');
 }
+/* KASIR_CLEAN_SEARCH_EMPTY_V1 */
 /* KASIR_HIDE_BULAN_INI_V1 */
 function _rw2IsViewingCurrentMonth() {
   const st = (typeof _riwayatState === 'object' && _riwayatState) ? _riwayatState : {};
@@ -1963,6 +1964,38 @@ function _rw2IsViewingCurrentMonth() {
 }
 function _rw2RenderEmpty(listEl, pagEl) {
   if (pagEl) pagEl.innerHTML = '';
+  const st = (typeof _riwayatState === 'object' && _riwayatState) ? _riwayatState : {};
+  const qMain = String(st.search || '').trim();
+  const qItem = String(st.itemSearch || '').trim();
+  const hasSearch = Boolean(qMain || qItem);
+
+  if (hasSearch) {
+    const ssMeta = st._smartSearchMeta;
+    const ssQuery = String((ssMeta && ssMeta.original_query) || '').trim().toLowerCase();
+    const curQuery = String(qMain || qItem || '').trim().toLowerCase();
+    const metaMatchesQuery = !ssQuery || !curQuery || ssQuery === curQuery;
+    const hasFallbackRows = Boolean(
+      metaMatchesQuery && ssMeta && (
+        (Array.isArray(ssMeta.rows) && ssMeta.rows.length > 0) ||
+        Number(ssMeta.total_count || 0) > 0 ||
+        Boolean(ssMeta.pending_match)
+      )
+    );
+    if (hasFallbackRows) {
+      listEl.innerHTML = '';
+      return;
+    }
+    const qLabel = [qMain, qItem].filter(Boolean).join(' / ');
+    listEl.innerHTML = [
+      '<div class="modern-card p-6 sm:p-8 text-center space-y-2">',
+      '  <div class="w-10 h-10 rounded-2xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto"><i data-lucide="search-x" class="w-5 h-5"></i></div>',
+      `  <div><p class="text-sm font-black text-slate-700">Tidak ada transaksi yang cocok</p><p class="text-xs text-slate-500 mt-0.5">Tidak ditemukan data untuk <b>${_rw2Esc(qLabel)}</b>.</p></div>`,
+      '</div>'
+    ].join('\n');
+    if (typeof refreshIcons === 'function') refreshIcons(listEl);
+    return;
+  }
+
   const periodLabel = typeof _getPeriodChipLabel === 'function' ? _getPeriodChipLabel() : 'periode ini';
   const hideCurrentMonthBtn = _rw2IsViewingCurrentMonth();
   const allBtnClass = hideCurrentMonthBtn
