@@ -202,11 +202,73 @@
     return maxLen === 0 ? 1 : (maxLen - dlDistance(s, t)) / maxLen;
   }
 
-  function findLocalSuggestions(query, candidates, limit, minScore) {
+  /* KASIR_SMART_STRICT_FUZZY_V1 */
+  function strictTokenMatchScore(pQ, pTok) {
+    const q = String(pQ == null ? '' : pQ).toLowerCase().trim();
+    const w = String(pTok == null ? '' : pTok).toLowerCase().trim();
+    const lq = q.length, lw = w.length;
+    if (lq === 0 || lw === 0) return 0;
+    if (q === w) return 1;
+    if (lq < 3 || lw < 3) return 0;
+    if (Math.abs(lq - lw) > 2) return 0;
+    const ml = Math.max(lq, lw);
+    if (ml <= 3) return 0;
+    const d = dlDistance(q, w);
+    let ok = false;
+    if (ml <= 5) ok = (d === 1 && Math.abs(lq - lw) <= 1);
+    else if (ml <= 8) ok = (d === 1);
+    else if (ml <= 11) ok = (d <= 2 && ((ml - d) / ml) >= 0.78);
+    else ok = (d <= 3 && ((ml - d) / ml) >= 0.75);
+    if (!ok) return 0;
+    let score = (ml - d) / ml;
+    if (q[0] === w[0]) score += 0.06;
+    else if (lw < lq) score -= 0.05;
+    if (lq === lw) score += 0.02;
+    return Number(Math.min(0.94, Math.max(0, score)).toFixed(3));
+  }
+
+  function findLocalSuggestions(query, candidates, limit, minScore, strict) {
     const maxItems = limit || 5, threshold = minScore == null ? 0.58 : minScore;
     const q = norm(query);
     if (q.length < 3 || /^\d+$/.test(q)) return [];
-    const qTokens = q.split(' ').filter(Boolean), seen = new Set(), ranked = [];
+    const seen = new Set(), ranked = [];
+    if (strict) {
+      const qTokens = q.split(/[^a-z0-9]+/).filter(Boolean).slice(0, 6);
+      if (!qTokens.length) return [];
+      for (let i = 0; i < (candidates || []).length; i++) {
+        const cand = String(candidates[i] == null ? '' : candidates[i]).trim();
+        const key = cand.toUpperCase();
+        if (!cand || seen.has(key)) continue;
+        seen.add(key);
+        const candLow = norm(cand);
+        const cTokens = candLow.split(/[^a-z0-9]+/).filter(Boolean);
+        if (!cTokens.length) continue;
+        let tokenSum = 0, fuzzyCount = 0, allOk = true;
+        for (let a = 0; a < qTokens.length; a++) {
+          const qt = qTokens[a];
+          if (qt.length < 3 || /^\d+$/.test(qt)) {
+            const hitExact = cTokens.indexOf(qt) >= 0 || (/^\d+$/.test(qt) && candLow.indexOf(qt) >= 0);
+            if (!hitExact) { allOk = false; break; }
+            tokenSum += 1;
+            fuzzyCount++;
+          } else {
+            let bestTok = 0;
+            for (let b = 0; b < cTokens.length; b++) {
+              const sc = strictTokenMatchScore(qt, cTokens[b]);
+              if (sc > bestTok) bestTok = sc;
+            }
+            if (bestTok < threshold) { allOk = false; break; }
+            tokenSum += bestTok;
+            fuzzyCount++;
+          }
+        }
+        if (!allOk || !fuzzyCount) continue;
+        const avg = tokenSum / fuzzyCount;
+        if (avg >= threshold) ranked.push({ term: cand, score: Number(avg.toFixed(3)) });
+      }
+      return ranked.sort((a, b) => b.score - a.score || a.term.length - b.term.length).slice(0, maxItems);
+    }
+    const qTokens = q.split(' ').filter(Boolean);
     for (let i = 0; i < (candidates || []).length; i++) {
       const cand = String(candidates[i] == null ? '' : candidates[i]).trim();
       const key = cand.toUpperCase();
@@ -500,7 +562,7 @@
 
       const dict = await getDictionary(supabaseClient);
       if (seq !== _latestSeq) return null;
-      const localSuggs = findLocalSuggestions(q, (dict.subjects || []).concat(dict.products || []), 5, 0.66);
+      const localSuggs = findLocalSuggestions(q, (dict.subjects || []).concat(dict.products || []), 5, 0.65, true);
       if (localSuggs.length > 0) {
         const best = localSuggs[0];
         const retryRes = await runSmartRpc(supabaseClient, Object.assign({}, basePayload, { p_search: best.term, p_offset: 0, p_auto_fallback: true }));
@@ -995,7 +1057,7 @@
         const fs = getFields(list[i]);
         for (let j = 0; j < fs.length; j++) if (fs[j]) vocab.push(fs[j]);
       }
-      const suggs = findLocalSuggestions(q, vocab, 5, 0.62);
+      const suggs = findLocalSuggestions(q, vocab, 5, 0.65, true);
       if (suggs.length > 0) {
         const fuzzyRows = list.filter((r) => matchText(r, suggs[0].term));
         if (fuzzyRows.length > 0) return { items: fuzzyRows, match_mode: 'fuzzy_local', fallback_applied: true, original_query: query, predicted_term: suggs[0].term, suggestions: suggs, total_count: fuzzyRows.length };
@@ -1051,7 +1113,7 @@
   }
 
   global.KasirSmartSearch = {
-    version: '20261226-synauto1',
+    version: '20261226-fuzzyfix2',
     searchRiwayatSmart, searchRiwayatForHook, afterRiwayatRender, clearBanner,
     smartFilterLocal, renderKeuanganBanner, clearKeuanganBanner,
     findLocalSuggestions, dlDistance, dlSimilarity, getDictionary
