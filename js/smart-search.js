@@ -496,7 +496,7 @@
       );
     }).join('');
     const moreNote = Number(totalCount || list.length) > slice.length
-      ? '<div class="text-[11px] text-slate-500 text-center py-1">Menampilkan ' + slice.length + ' dari ' + Number(totalCount || list.length) + ' hasil. Klik tombol pada banner di atas untuk paginasi normal.</div>' : '';
+      ? '<div class="text-[11px] text-slate-500 text-center py-1">Menampilkan ' + slice.length + ' dari ' + Number(totalCount || list.length) + ' hasil. Gunakan filter di atas untuk melihat halaman berikutnya.</div>' : '';
     containerEl.className = 'space-y-2 mb-3';
     containerEl.innerHTML = cards + moreNote;
     containerEl.classList.remove('hidden');
@@ -568,11 +568,8 @@
             (topShip ? ' &middot; Pengiriman: <b>' + topShip + '</b>' : '') +
             (rangeText ? ' &middot; Tanggal: <b>' + esc(rangeText) + '</b>' : '') +
           '</div>' +
-          '<div class="mt-2 flex flex-wrap gap-2">' +
-            '<button type="button" data-ss-action="apply-all" class="px-2.5 py-1 rounded-lg bg-amber-600 text-white text-xs font-medium hover:bg-amber-700">Pindahkan Filter ke Semua</button>' +
-            (hints.top_kategori && hints.top_kategori[0] && hints.top_kategori[0].nilai
-              ? '<button type="button" data-ss-action="apply-top-kat" class="px-2.5 py-1 rounded-lg border border-amber-400 bg-white text-amber-900 text-xs hover:bg-amber-100">Filter ke ' + esc(hints.top_kategori[0].nilai) + '</button>' : '') +
-          '</div></div>';
+          '</div>';
+      /* KASIR_HIDE_FALLBACK_BTNS_V1 */
     } else if (result.match_mode === 'partial_resi') {
       boxClass = 'bg-sky-50 border-sky-300 text-sky-900';
       html =
