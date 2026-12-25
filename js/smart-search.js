@@ -29,6 +29,133 @@
   let _lastRenderedMeta = null, _lastRpcParams = null, _lastClient = null, _lastState = null;
   let _renderTimers = [];
   const _kwBannerTimers = { piutang: null, utang: null };
+  /* KASIR_SMART_SYNAUTO_V1 */
+  const AUTO_AI_COOLDOWN_MS = 2500;
+  const AUTO_AI_MAX_PER_MIN = 10;
+  const AUTO_AI_DEBOUNCE_MS = 350;
+  const AUTO_AI_EMPTY_CACHE_MS = 6 * 60 * 60 * 1000;
+  const AUTO_AI_SESSION_KEY = 'kasir_ss_ai_empty_v1';
+  const RESI_PREFIX_RE = /^(spxid|nlid|jnt|jp|jn|tk|lx|id)\d{6,}/i;
+  let _autoAiLastAt = 0;
+  const _autoAiTimestamps = [];
+  const _saveCacheInflight = Object.create(null);
+  let _autoAiEmptyMap = null;
+
+  function _loadEmptyMap() {
+    if (_autoAiEmptyMap) return _autoAiEmptyMap;
+    _autoAiEmptyMap = Object.create(null);
+    try {
+      const raw = global.sessionStorage && global.sessionStorage.getItem(AUTO_AI_SESSION_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        const now = Date.now();
+        if (parsed && typeof parsed === 'object') {
+          Object.keys(parsed).forEach((k) => {
+            if (Number(parsed[k]) > now) _autoAiEmptyMap[k] = Number(parsed[k]);
+          });
+        }
+      }
+    } catch (_) {}
+    return _autoAiEmptyMap;
+  }
+
+  function markSessionEmpty(query) {
+    const key = norm(query);
+    if (!key) return;
+    const map = _loadEmptyMap();
+    map[key] = Date.now() + AUTO_AI_EMPTY_CACHE_MS;
+    try {
+      if (global.sessionStorage) global.sessionStorage.setItem(AUTO_AI_SESSION_KEY, JSON.stringify(map));
+    } catch (_) {}
+  }
+
+  function isSessionEmpty(query) {
+    const key = norm(query);
+    if (!key) return false;
+    const map = _loadEmptyMap();
+    if (!map[key]) return false;
+    if (map[key] <= Date.now()) { delete map[key]; return false; }
+    return true;
+  }
+
+  function isResiOrNumeric(query) {
+    const compact = String(query || '').trim().replace(/\s+/g, '');
+    if (!compact) return true;
+    return /^\d+$/.test(compact) || RESI_CODE_RE.test(compact) || RESI_PREFIX_RE.test(compact);
+  }
+
+  function canAutoTriggerAI(query) {
+    const q = String(query || '').trim();
+    if (q.length < 3 || q.length > 60) return false;
+    if (isResiOrNumeric(q)) return false;
+    if (!navigator.onLine) return false;
+    if (isSessionEmpty(q)) return false;
+    const now = Date.now();
+    if (now - _autoAiLastAt < AUTO_AI_COOLDOWN_MS) return false;
+    while (_autoAiTimestamps.length && now - _autoAiTimestamps[0] > 60000) _autoAiTimestamps.shift();
+    return _autoAiTimestamps.length < AUTO_AI_MAX_PER_MIN;
+  }
+
+  function markAutoAiCall() {
+    const now = Date.now();
+    _autoAiLastAt = now;
+    _autoAiTimestamps.push(now);
+  }
+
+  function sleepMs(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  async function parseInvokeError(error, fallbackMsg) {
+    let status = 0;
+    let detail = '';
+    try {
+      const ctx = error && error.context;
+      if (ctx) {
+        status = Number(ctx.status || 0);
+        if (typeof ctx.clone === 'function') {
+          const j = await ctx.clone().json().catch(() => null);
+          if (j && j.error) detail = String(j.error);
+        }
+      }
+    } catch (_) {}
+    if (status === 403) return 'Origin belum diizinkan pada AI_HELP_ALLOWED_ORIGINS (pencarian lokal tetap aktif).';
+    if (status === 504) return 'Layanan AI timeout (10 detik). Coba lagi sebentar atau persempit kata kunci.';
+    if (status === 502) return detail ? ('Model AI gagal merespons: ' + detail) : 'Model AI sementara sibuk/gagal merespons.';
+    if (status === 401) return 'Akses smart-search-ai ditolak (cek JWT/verify_jwt).';
+    return detail || String((error && error.message) || fallbackMsg || 'Edge function smart-search-ai belum aktif');
+  }
+
+  async function saveSynonymCacheSafe(supabaseClient, aliasTerm, canonicalTerms, note, emptyTtlDays) {
+    const alias = norm(aliasTerm);
+    if (!supabaseClient || !navigator.onLine) return false;
+    if (alias.length < 3 || alias.length > 60 || isResiOrNumeric(alias)) return false;
+    const cleaned = Array.from(new Set(
+      (Array.isArray(canonicalTerms) ? canonicalTerms : [])
+        .map((t) => norm(t))
+        .filter((t) => t.length >= 2 && t.length <= 40 && t !== alias)
+    )).slice(0, 12);
+    const cacheKey = alias + '|' + cleaned.join(',');
+    if (_saveCacheInflight[cacheKey]) return _saveCacheInflight[cacheKey];
+    const body = {
+      action: 'save_cache',
+      alias_term: alias,
+      canonical_terms: cleaned,
+      note: String(note || 'Auto-cache Smart Search AI').slice(0, 160),
+      empty_ttl_days: Number(emptyTtlDays) || 7,
+      empty_confirmed: cleaned.length === 0
+    };
+    const p = supabaseClient.functions.invoke('smart-search-ai', { body })
+      .then((resp) => {
+        if (!resp || resp.error || !resp.data) return false;
+        const parsed = typeof resp.data === 'string' ? JSON.parse(resp.data) : resp.data;
+        return Boolean(parsed && parsed.saved);
+      })
+      .catch(() => false)
+      .finally(() => { setTimeout(() => { delete _saveCacheInflight[cacheKey]; }, 5000); });
+    _saveCacheInflight[cacheKey] = p;
+    return p;
+  }
 
   function esc(val) {
     return String(val == null ? '' : val)
@@ -181,9 +308,18 @@
     const todayWita = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Makassar' });
     try {
       const { data, error } = await supabaseClient.functions.invoke('smart-search-ai', {
-        body: { query: query, today_wita: todayWita, subjects: subjectsForAI, products: productsForAI, categories: dict.categories || [], methods: dict.methods || [] }
+        body: {
+          action: 'search',
+          query: query,
+          today_wita: todayWita,
+          subjects: subjectsForAI,
+          products: productsForAI,
+          categories: dict.categories || [],
+          methods: dict.methods || []
+        }
       });
-      if (error || !data) return { _error: error ? String(error.message || 'Edge function smart-search-ai belum aktif') : 'Respons AI kosong' };
+      if (error) return { _error: await parseInvokeError(error, 'Edge function smart-search-ai belum aktif') };
+      if (!data) return { _error: 'Respons AI kosong' };
       const parsed = typeof data === 'string' ? JSON.parse(data) : data;
       if (!parsed.success) return { _error: String(parsed.error || 'AI belum dapat memprediksi') };
       return parsed;
@@ -376,35 +512,130 @@
     }
 
     let aiNotice = '';
-    if (enableAI && q.length >= 3 && (forceAI || looksLikeNaturalQuery(q) || opts.autoAIOnEmpty)) {
-      const dict = await getDictionary(supabaseClient);
-      if (seq !== _latestSeq) return null;
-      const ai = await callSmartSearchAI(supabaseClient, q, dict);
-      if (seq !== _latestSeq) return null;
-      if (ai && ai._error) {
-        aiNotice = ai._error;
-      } else if (ai && ai.confidence >= 0.4) {
-        const sf = ai.suggested_filters || {};
-        const hasStructured = Boolean(sf.kategori || sf.metode || sf.shipping || sf.date_start || sf.date_end || sf.show_deleted);
-        const terms = [ai.corrected_query].concat(ai.expanded_keywords || []).filter(Boolean);
-        if (terms.length === 0 && hasStructured) terms.push(null);
-        else if (terms.length === 0) terms.push(q);
-        for (let t = 0; t < terms.length; t++) {
-          const searchTerm = terms[t];
-          const aiRes = await runSmartRpc(supabaseClient, {
-            p_start: sf.date_start ? toWitaStartIso(sf.date_start) : null,
-            p_end: sf.date_end ? toWitaEndIso(sf.date_end) : null,
-            p_kategori: sf.kategori || null, p_metode: sf.metode || null, p_search: searchTerm, p_toko_kode: null,
-            p_show_deleted: Boolean(sf.show_deleted), p_only_revisi: false, p_limit: basePayload.p_limit,
-            p_offset: 0, p_shipping: sf.shipping || null, p_auto_fallback: true, p_fuzzy_threshold: basePayload.p_fuzzy_threshold
+    const dbAiCachedEmpty = Boolean(res && res.ai_cached_empty);
+    let aiAttempted = forceAI;
+    const isNatural = looksLikeNaturalQuery(q);
+    const shouldTryAutoAI = Boolean(
+      !forceAI &&
+      !dbAiCachedEmpty &&
+      (opts.autoAIOnEmpty || isNatural) &&
+      canAutoTriggerAI(q)
+    );
+    if (enableAI && q.length >= 3 && (forceAI || shouldTryAutoAI)) {
+      let runAiNow = forceAI;
+      if (!forceAI) {
+        await sleepMs(AUTO_AI_DEBOUNCE_MS);
+        if (seq !== _latestSeq) return null;
+        runAiNow = canAutoTriggerAI(q);
+        if (runAiNow) markAutoAiCall();
+      }
+      if (runAiNow) {
+        aiAttempted = true;
+        const dict = await getDictionary(supabaseClient);
+        if (seq !== _latestSeq) return null;
+        const ai = await callSmartSearchAI(supabaseClient, q, dict);
+        if (seq !== _latestSeq) return null;
+        if (ai && ai._error) {
+          aiNotice = ai._error;
+        } else if (ai && ai.confidence >= 0.4) {
+          const sf = ai.suggested_filters || {};
+          const hasStructured = Boolean(sf.kategori || sf.metode || sf.shipping || sf.date_start || sf.date_end || sf.show_deleted);
+          const qNorm = norm(q);
+          const seenTerms = Object.create(null);
+          const terms = [];
+          [ai.corrected_query].concat(ai.expanded_keywords || []).forEach((raw) => {
+            const s = String(raw || '').trim();
+            const n = norm(s);
+            if (!n || seenTerms[n]) return;
+            if (!hasStructured && n === qNorm) return;
+            seenTerms[n] = true;
+            terms.push(s);
           });
-          if (seq !== _latestSeq) return null;
-          if (aiRes && Number(aiRes.total_count || 0) > 0) {
-            return Object.assign({}, aiRes, { original_query: q, predicted_term: searchTerm || '', ai_meta: ai, match_mode: 'ai_prediction', fallback_applied: true });
+          if (terms.length > 6) terms.length = 6;
+          if (terms.length === 0 && hasStructured) terms.push(null);
+          else if (terms.length === 0) terms.push(q);
+
+          const matchedTerms = [];
+          let firstHitRes = null;
+          let firstHitTerm = '';
+          for (let t = 0; t < terms.length; t++) {
+            const searchTerm = terms[t];
+            const aiRes = await runSmartRpc(supabaseClient, {
+              p_start: sf.date_start ? toWitaStartIso(sf.date_start) : null,
+              p_end: sf.date_end ? toWitaEndIso(sf.date_end) : null,
+              p_kategori: sf.kategori || null, p_metode: sf.metode || null, p_search: searchTerm, p_toko_kode: null,
+              p_show_deleted: Boolean(sf.show_deleted), p_only_revisi: false, p_limit: basePayload.p_limit,
+              p_offset: 0, p_shipping: sf.shipping || null, p_auto_fallback: true, p_fuzzy_threshold: basePayload.p_fuzzy_threshold
+            });
+            if (seq !== _latestSeq) return null;
+            if (aiRes && Number(aiRes.total_count || 0) > 0) {
+              if (!firstHitRes) { firstHitRes = aiRes; firstHitTerm = searchTerm || ''; }
+              if (searchTerm && norm(searchTerm) !== qNorm) matchedTerms.push(searchTerm);
+              if (hasStructured) break;
+            }
           }
+
+          if (firstHitRes) {
+            const canCacheSyn = !hasStructured && !isNatural && matchedTerms.length > 0 && !isResiOrNumeric(q);
+            const cacheNote = 'Auto-cache Smart Search AI' + (ai.model_used ? (' (' + ai.model_used + ')') : '');
+            let savedToCache = false;
+            if (canCacheSyn) {
+              if (matchedTerms.length >= 2) {
+                savedToCache = await Promise.race([
+                  saveSynonymCacheSafe(supabaseClient, q, matchedTerms, cacheNote, 7),
+                  sleepMs(1800).then(() => false)
+                ]);
+                if (seq !== _latestSeq) return null;
+                if (savedToCache) {
+                  const combined = await runSmartRpc(supabaseClient, Object.assign({}, basePayload, {
+                    p_start: null, p_end: null, p_kategori: null, p_metode: null, p_toko_kode: null,
+                    p_shipping: null, p_only_revisi: false, p_show_deleted: basePayload.p_show_deleted,
+                    p_search: q, p_offset: 0, p_auto_fallback: true
+                  }));
+                  if (seq !== _latestSeq) return null;
+                  if (combined && Number(combined.total_count || 0) > 0) {
+                    return Object.assign({}, combined, {
+                      original_query: q,
+                      predicted_term: matchedTerms[0] || firstHitTerm,
+                      synonym_terms: matchedTerms,
+                      ai_meta: ai,
+                      saved_to_cache: true,
+                      match_mode: 'ai_prediction',
+                      fallback_applied: true
+                    });
+                  }
+                }
+              } else {
+                saveSynonymCacheSafe(supabaseClient, q, matchedTerms, cacheNote, 7);
+              }
+            }
+            return Object.assign({}, firstHitRes, {
+              original_query: q,
+              predicted_term: firstHitTerm,
+              synonym_terms: matchedTerms,
+              ai_meta: ai,
+              saved_to_cache: savedToCache,
+              match_mode: 'ai_prediction',
+              fallback_applied: true
+            });
+          }
+
+          if (!hasStructured && !isNatural && !isResiOrNumeric(q)) {
+            markSessionEmpty(q);
+            saveSynonymCacheSafe(
+              supabaseClient, q, [],
+              'AI kosong' + (ai.model_used ? (' (' + ai.model_used + ')') : ''), 7
+            );
+          }
+          const triedLabel = terms.filter(Boolean).join(', ') || 'filter terstruktur';
+          aiNotice = ai.reason_id ? ('AI mencoba "' + triedLabel + '" (' + ai.reason_id + '), namun belum ada transaksi yang cocok.') : ('AI mencoba "' + triedLabel + '", namun belum ada transaksi yang cocok.');
+        } else if (ai && !isNatural && !isResiOrNumeric(q)) {
+          markSessionEmpty(q);
+          saveSynonymCacheSafe(
+            supabaseClient, q, [],
+            'AI confidence rendah' + (ai.model_used ? (' (' + ai.model_used + ')') : ''), 7
+          );
         }
-        const triedLabel = terms.filter(Boolean).join(', ') || 'filter terstruktur';
-        aiNotice = ai.reason_id ? ('AI mencoba "' + triedLabel + '" (' + ai.reason_id + '), namun belum ada transaksi yang cocok.') : ('AI mencoba "' + triedLabel + '", namun belum ada transaksi yang cocok.');
       }
     }
 
@@ -417,7 +648,7 @@
     }
 
     return Object.assign({}, res || { success: true, rows: [], total_count: 0, sum_masuk: 0, sum_keluar: 0 }, {
-      original_query: q, match_mode: 'no_match', fallback_applied: true, needs_ai: true, ai_notice: aiNotice, ai_attempted: forceAI
+      original_query: q, match_mode: 'no_match', fallback_applied: true, needs_ai: !dbAiCachedEmpty, ai_cached_empty: dbAiCachedEmpty, ai_notice: aiNotice, ai_attempted: aiAttempted
     });
   }
 
@@ -621,6 +852,16 @@
     } else if (result.match_mode === 'ai_prediction') {
       boxClass = 'bg-teal-50 border-teal-300 text-teal-900';
       const ai = result.ai_meta || {}, sf = ai.suggested_filters || {};
+      const aiSyns = Array.isArray(result.synonym_terms) ? result.synonym_terms : [];
+      const aiChips = aiSyns.length > 1
+        ? ('<div class="mt-1.5 flex flex-wrap items-center gap-1.5"><span class="text-xs opacity-75">Kata terkait:</span>' +
+            aiSyns.slice(0, 8).map((t) => '<button type="button" data-ss-term="' + esc(t) + '" class="px-2 py-0.5 rounded-full border border-teal-300 bg-white text-teal-800 text-xs hover:bg-teal-100">' + esc(t) + '</button>').join('') +
+          '</div>')
+        : '';
+      const metaBadges = [
+        ai.model_used ? ('<span class="px-1.5 py-0.5 rounded bg-teal-100 text-teal-800 text-[10px]">' + esc(ai.model_used) + '</span>') : '',
+        result.saved_to_cache ? '<span class="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[10px]">Disimpan ke sinonim</span>' : ''
+      ].filter(Boolean).join(' ');
       const parts = [
         result.predicted_term ? ('Kata kunci: <b>' + esc(result.predicted_term) + '</b>') : '',
         sf.kategori ? ('Kategori: <b>' + esc(sf.kategori) + '</b>') : '',
@@ -630,8 +871,9 @@
       ].filter(Boolean).join(' &middot; ');
       html =
         '<div class="text-xs sm:text-sm leading-relaxed">' +
-          '<b>Pencarian Cerdas AI</b> menemukan <b>' + Number(result.total_count) + ' transaksi</b> untuk <b>&ldquo;' + esc(result.original_query) + '&rdquo;</b>.' +
+          '<div class="flex flex-wrap items-center gap-1.5"><span><b>Pencarian Cerdas AI</b> menemukan <b>' + Number(result.total_count) + ' transaksi</b> untuk <b>&ldquo;' + esc(result.original_query) + '&rdquo;</b>.</span>' + metaBadges + '</div>' +
           (parts ? '<div class="mt-1 text-xs">' + parts + '</div>' : '') +
+          aiChips +
           (ai.reason_id ? '<div class="mt-0.5 text-xs italic opacity-80">' + esc(ai.reason_id) + '</div>' : '') +
           '<div class="mt-2"><button type="button" data-ss-action="apply-ai-filter" class="px-2.5 py-1 rounded-lg bg-teal-600 text-white text-xs font-medium hover:bg-teal-700">Terapkan Filter AI</button></div></div>';
     } else {
@@ -639,7 +881,7 @@
       html =
         '<div class="text-xs sm:text-sm flex flex-wrap items-center justify-between gap-2">' +
           '<div><span>Tidak ditemukan hasil untuk <b>&ldquo;' + esc(result.original_query) + '&rdquo;</b> di seluruh filter (termasuk sinonim produk, pencarian typo &amp; transaksi terhapus).</span>' +
-          (result.ai_notice ? '<div class="text-[11px] text-amber-700 mt-1">' + esc(result.ai_notice) + '</div>' : '') + '</div>' +
+          (result.ai_notice ? '<div class="text-[11px] text-amber-700 mt-1">' + esc(result.ai_notice) + '</div>' : '') + (result.ai_cached_empty && !result.ai_notice ? '<div class="text-[11px] text-slate-500 mt-1">Padanan AI sebelumnya kosong (cache 7 hari). Klik &ldquo;Cari dengan AI&rdquo; untuk cek ulang.</div>' : '') + '</div>' +
           '<button type="button" data-ss-action="ask-ai" class="px-3 py-1.5 rounded-lg bg-slate-800 text-white text-xs font-medium hover:bg-slate-900 shrink-0">Cari dengan AI</button></div>';
     }
 
@@ -687,7 +929,7 @@
           const aiRes = await searchRiwayatSmart(_lastClient, _lastRpcParams, { enableAI: true, forceAI: true });
           if (!aiRes) return;
           _lastRenderedMeta = aiRes;
-          if (_lastState) _lastState._smartSearchMeta = aiRes;
+          if (_lastState) { _lastState._smartSearchMeta = aiRes; _lastState._smartSearchActive = aiRes.match_mode !== 'exact_active'; }
           afterRiwayatRender(aiRes);
         } catch (err) {
           afterRiwayatRender(Object.assign({}, res, { ai_notice: 'Gagal memanggil AI: ' + String(err && err.message ? err.message : err) }));
@@ -723,7 +965,7 @@
     if (!q) { clearBanner(); return supabaseClient.rpc('get_riwayat_transaksi', rpcParams); }
     let data = null;
     try {
-      data = await searchRiwayatSmart(supabaseClient, rpcParams, { enableAI: true, autoAIOnEmpty: false });
+      data = await searchRiwayatSmart(supabaseClient, rpcParams, { enableAI: true, autoAIOnEmpty: true });
     } catch (err) {
       return { data: null, error: err };
     }
@@ -809,7 +1051,7 @@
   }
 
   global.KasirSmartSearch = {
-    version: '20261226-intent1',
+    version: '20261226-synauto1',
     searchRiwayatSmart, searchRiwayatForHook, afterRiwayatRender, clearBanner,
     smartFilterLocal, renderKeuanganBanner, clearKeuanganBanner,
     findLocalSuggestions, dlDistance, dlSimilarity, getDictionary
