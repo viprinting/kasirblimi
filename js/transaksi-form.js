@@ -470,8 +470,9 @@ function renderFormPenjualan(options = {}) {
     '      <div class="modern-card p-4 space-y-3 hide-on-pintas">',
     _buildOrderTypeRadiosHTML(),
     '        <div class="space-y-1.5">',
-    '          <label for="pj-catatan" class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500">Catatan / Keterangan Tambahan (Opsional)</label>',
-    `          <input type="text" id="pj-catatan" value="${escapeAttr(editKeterangan)}" placeholder="Mis. deadline, ukuran, atau catatan lainnya..." class="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500">`,
+    '          <span class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500">Keterangan</span>',
+    `          <input type="hidden" id="pj-catatan" value="${escapeAttr(editKeterangan)}">`,
+    `          <div id="pj-catatan-display" class="${String(editKeterangan || '').trim() ? 'text-sm font-semibold text-slate-800 leading-snug break-words whitespace-pre-wrap select-text' : 'text-xs font-medium italic text-slate-400 leading-snug'}">${String(editKeterangan || '').trim() ? escapeHtml(String(editKeterangan).trim()) : 'Belum ada keterangan'}</div>`,
     '        </div>',
     '      </div>',
     '    </div>',
@@ -977,9 +978,9 @@ function _validatePenjualanForm() {
     const catatanEl = document.getElementById('pj-catatan');
     if (catatanEl && _pjHasManualOrderText(catatanEl.value)) {
       if (typeof toast === 'function') {
-        toast('warning', 'Nomor pesanan/resi hanya boleh masuk otomatis dari Scan Resi atau Daftar Resi Pending (bukan diketik di Catatan).');
+        toast('warning', 'Nomor pesanan/resi hanya boleh masuk otomatis dari Scan Resi atau Daftar Resi Pending (bukan diketik di Keterangan).');
       }
-      catatanEl.focus();
+      if (catatanEl.type !== 'hidden' && typeof catatanEl.focus === 'function') catatanEl.focus();
       return null;
     }
   }
@@ -997,6 +998,27 @@ function _validatePenjualanForm() {
     jenisOrderan: _getSelectedOrderType()
   };
 }
+
+function _syncPjCatatanDisplay(rawVal) {
+  const hiddenEl = document.getElementById('pj-catatan');
+  const val = (rawVal === undefined)
+    ? String(hiddenEl?.value || '').trim()
+    : String(rawVal || '').trim();
+  if (hiddenEl && rawVal !== undefined && hiddenEl.value !== val) {
+    hiddenEl.value = val;
+  }
+  const dispEl = document.getElementById('pj-catatan-display');
+  if (dispEl) {
+    if (val) {
+      dispEl.textContent = val;
+      dispEl.className = 'text-sm font-semibold text-slate-800 leading-snug break-words whitespace-pre-wrap select-text';
+    } else {
+      dispEl.textContent = 'Belum ada keterangan';
+      dispEl.className = 'text-xs font-medium italic text-slate-400 leading-snug';
+    }
+  }
+}
+if (typeof window !== 'undefined') window._syncPjCatatanDisplay = _syncPjCatatanDisplay;
 
 function tampilkanKonfirmasi() {
   const validated = _validatePenjualanForm();

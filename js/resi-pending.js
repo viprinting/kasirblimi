@@ -345,6 +345,7 @@ function clearLinkedPendingResi(options = {}) {
     const noteEl = document.getElementById('pj-catatan');
     if (noteEl && fallbackTag) {
       noteEl.value = _stripManualResiNoteTag(noteEl.value, fallbackTag);
+      if (typeof window._syncPjCatatanDisplay === 'function') window._syncPjCatatanDisplay(noteEl.value);
     }
     const refEl = document.getElementById('pj-metode-ref-input');
     const prevRefs = [prev.no_pesanan, prev.no_resi]
@@ -394,6 +395,7 @@ function applyManualResiToForm(input = {}) {
     } else {
       noteEl.value = curNote;
     }
+    if (typeof window._syncPjCatatanDisplay === 'function') window._syncPjCatatanDisplay(noteEl.value);
   }
 
   const refEl = document.getElementById('pj-metode-ref-input');
@@ -2250,6 +2252,7 @@ async function applyPendingResiToForm() {
   const noteEl = document.getElementById('pj-catatan');
   if (noteEl) {
     noteEl.value = autoNoteTag;
+    if (typeof window._syncPjCatatanDisplay === 'function') window._syncPjCatatanDisplay(noteEl.value);
   }
 
   const refEl = document.getElementById('pj-metode-ref-input');
