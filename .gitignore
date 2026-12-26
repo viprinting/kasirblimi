@@ -4,3 +4,9 @@ backup/
 _backups/
 *.bak*
 audit_*.txt
+
+supabase/.temp/
+*.bak-*
+
+supabase/.temp/
+*.bak-*
