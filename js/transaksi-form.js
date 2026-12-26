@@ -167,35 +167,32 @@ function _pjHasManualOrderText(rawText) {
 }
 
 function _syncPjOrderRefLock() {
+  const refWrap = document.getElementById('pj-metode-ref-wrapper');
   const refEl = document.getElementById('pj-metode-ref-input');
+  const isOrderRef = _isPjOrderRefMethod();
+  const isEditNow = (typeof editMode !== 'undefined' && Boolean(editMode));
+  if (isOrderRef) {
+    if (refWrap) refWrap.classList.add('hidden');
+    if (refEl) {
+      refEl.required = false;
+      refEl.readOnly = true;
+      refEl.tabIndex = -1;
+      if (!isEditNow) {
+        const allowed = _pjGetAllowedAutoOrderCodes();
+        refEl.value = allowed[0] || '';
+      }
+    }
+    return;
+  }
   if (!refEl) return;
   if (refEl.dataset.origPlaceholder === undefined) {
     refEl.dataset.origPlaceholder = refEl.getAttribute('placeholder') || '';
   }
-  const isOrderRef = _isPjOrderRefMethod();
-  const isEditNow = (typeof editMode !== 'undefined' && Boolean(editMode));
-  if (isOrderRef) {
-    refEl.readOnly = true;
-    refEl.tabIndex = -1;
-    refEl.placeholder = 'Terisi otomatis dari Scan Resi / Daftar Pending';
-    refEl.classList.add('bg-slate-100', 'text-slate-600', 'cursor-not-allowed', 'select-none');
-    refEl.classList.remove('bg-slate-50', 'bg-white');
-    if (!isEditNow) {
-      const allowed = _pjGetAllowedAutoOrderCodes();
-      const curVal = String(refEl.value || '').trim().toUpperCase();
-      if (curVal && !allowed.includes(curVal)) {
-        refEl.value = allowed[0] || '';
-      } else if (!curVal && allowed[0]) {
-        refEl.value = allowed[0];
-      }
-    }
-  } else {
-    refEl.readOnly = false;
-    refEl.tabIndex = 0;
-    refEl.placeholder = refEl.dataset.origPlaceholder || '';
-    refEl.classList.remove('bg-slate-100', 'text-slate-600', 'cursor-not-allowed', 'select-none');
-    refEl.classList.add('bg-slate-50');
-  }
+  refEl.readOnly = false;
+  refEl.tabIndex = 0;
+  refEl.placeholder = refEl.dataset.origPlaceholder || '';
+  refEl.classList.remove('bg-slate-100', 'text-slate-600', 'cursor-not-allowed', 'select-none');
+  refEl.classList.add('bg-slate-50');
 }
 
 window._isPjOrderRefMethod = _isPjOrderRefMethod;
@@ -326,7 +323,7 @@ function renderFormPenjualan(options = {}) {
   if (!container) return;
 
   const shop = _getCurrentShopObj();
-  if (shop && shop.is_admin && !shop.bisa_transaksi) {
+  if (shop && shop.is_admin && !shop.bisa_transaksi && !editMode) {
     container.innerHTML = [
       '<div class="modern-card p-6 text-center space-y-3">',
       '  <div class="w-12 h-12 rounded-2xl bg-slate-100 text-slate-500 mx-auto flex items-center justify-center">',
@@ -366,11 +363,23 @@ function renderFormPenjualan(options = {}) {
     currentOrderType = _getDefaultOrderTypeKode();
   }
 
-  const pelangganVal = activePelangganObj?.nama || (options.pelanggan || (activeEditTrx?.subjek || ''));
-  const defaultMethod = selectedPaymentMethod || (shop?.default_cash_metode || '');
+  const _rawEditSubjek = (editMode && activeEditTrx && activeEditTrx.subjek && String(activeEditTrx.subjek).trim() !== '-')
+    ? String(activeEditTrx.subjek).trim()
+    : '';
+  const pelangganVal = activePelangganObj?.nama || (options.pelanggan || _rawEditSubjek);
+  const defaultMethod = (editMode && activeEditTrx && activeEditTrx.metode)
+    ? String(activeEditTrx.metode).trim()
+    : (selectedPaymentMethod || (shop?.default_cash_metode || ''));
   const editDiskon = (editMode && activeEditTrx) ? Number(activeEditTrx.diskon || 0) : 0;
   const editDp = (editMode && activeEditTrx) ? Number(activeEditTrx.masuk || 0) : 0;
   const editKeterangan = (editMode && activeEditTrx && activeEditTrx.catatan_revisi) ? activeEditTrx.catatan_revisi : '';
+  let editRefVal = '';
+  if (editMode && activeEditTrx && activeEditTrx.keterangan) {
+    const _refMatch = String(activeEditTrx.keterangan).match(/\)\s+\[([^\]]+)\](?:\s+-|\s*$)/);
+    if (_refMatch && _refMatch[1] && !/^(DIHAPUS|REFUND|UTANG|NON-?KAS)/i.test(_refMatch[1].trim())) {
+      editRefVal = _refMatch[1].trim();
+    }
+  }
 
   const editBanner = (editMode && activeEditId)
     ? [
@@ -379,7 +388,7 @@ function renderFormPenjualan(options = {}) {
         '    <i data-lucide="edit-3" class="w-4 h-4 shrink-0"></i>',
         `    <p class="text-xs font-bold truncate">Mode Edit Transaksi: <span class="font-mono">${escapeHtml(activeEditId)}</span></p>`,
         '  </div>',
-        '  <button type="button" onclick="resetFormTransaksi({ cancelEdit: true })" class="px-3 py-1 rounded-xl bg-white border border-amber-300 text-[11px] font-bold hover:bg-amber-100 shrink-0">Batal Edit</button>',
+        '  <button type="button" onclick="cancelEditToRiwayat()" class="px-3 py-1 rounded-xl bg-white border border-amber-300 text-[11px] font-bold hover:bg-amber-100 shrink-0">Batal Edit</button>',
         '</div>'
       ].join('\n')
     : '';
@@ -398,12 +407,13 @@ function renderFormPenjualan(options = {}) {
         name: 'pj-metode',
         idPrefix: 'pj-metode',
         selected: defaultMethod,
+        refValue: editRefVal,
         includeBendahara: false,
         includeShopee: true,
         refWrapperId: 'pj-metode-ref-wrapper',
         refLabelId: 'pj-metode-ref-label',
         refInputId: 'pj-metode-ref-input',
-        onChange: 'calcTotal()'
+        onChange: 'calcTotal(); if (window._syncPjOrderRefLock) window._syncPjOrderRefLock();'
       })
     : '';
 
@@ -946,16 +956,19 @@ function _validatePenjualanForm() {
   const refCheck = _isShopeeOrRefRequired('pj-metode', 'pj-metode-ref-input');
   const isOrderRef = _isPjOrderRefMethod(refCheck.meta);
   const refInput = document.getElementById('pj-metode-ref-input');
+  if (isOrderRef) {
+    const allowedCodes = _pjGetAllowedAutoOrderCodes();
+    if (!isEditNow) {
+      refCheck.refValue = allowedCodes[0] || '';
+      if (refInput) refInput.value = refCheck.refValue;
+    }
+    refCheck.ok = true;
+  }
   if (!refCheck.ok) {
     if (typeof toast === 'function') {
-      toast(
-        'warning',
-        isOrderRef
-          ? 'Nomor pesanan terisi otomatis. Scan resi atau pilih dari Daftar Resi Pending terlebih dahulu.'
-          : `${refCheck.meta.labelRef} wajib diisi untuk metode ${refCheck.meta.rawValue}.`
-      );
+      toast('warning', `${refCheck.meta.labelRef} wajib diisi untuk metode ${refCheck.meta.rawValue}.`);
     }
-    if (refInput && !isOrderRef) refInput.focus();
+    if (refInput) refInput.focus();
     return null;
   }
   if (!isEditNow) {
@@ -1038,6 +1051,7 @@ function tampilkanKonfirmasi() {
     '</div>'
   ].join('\n')).join('\n');
 
+  const rowJenisEl = document.getElementById('row-konfirmasi-jenis');
   const jenisEl = document.getElementById('konfirmasi-jenis');
   const metodeEl = document.getElementById('konfirmasi-metode');
   const subEl = document.getElementById('konfirmasi-subtotal');
@@ -1046,7 +1060,9 @@ function tampilkanKonfirmasi() {
   const dpEl = document.getElementById('konfirmasi-dp');
   const totalEl = document.getElementById('konfirmasi-total');
 
-  if (jenisEl) jenisEl.textContent = validated.jenisOrderan || '-';
+  const showJenisOrderan = _isTampilJenisOrderan();
+  if (rowJenisEl) rowJenisEl.classList.toggle('hidden', !showJenisOrderan);
+  if (jenisEl) jenisEl.textContent = showJenisOrderan ? (validated.jenisOrderan || '-') : '';
   if (metodeEl) {
     metodeEl.textContent = validated.refValue
       ? `${validated.metodeMeta.metodeDb} (${validated.refValue})`
@@ -1241,7 +1257,7 @@ async function savePenjualan() {
     type: kat.penjualan,
     oldId: (editMode && activeEditId) ? activeEditId : null,
     id: (editMode && activeEditId) ? activeEditId : undefined,
-    waktu_klien: getWaktuKlien(),
+    waktu_klien: (editMode && activeEditTrx && activeEditTrx.waktu) ? activeEditTrx.waktu : getWaktuKlien(),
     pelanggan: formattedPelanggan,
     subjek: formattedPelanggan,
     metode: validated.metodeMeta.metodeDb,
@@ -1319,13 +1335,19 @@ async function savePenjualan() {
       window.refreshResiPendingList().catch(() => {});
     }
 
+    const wasEditMode = Boolean(editMode);
     if (typeof toast === 'function') {
-      toast('success', editMode ? 'Perubahan transaksi disimpan!' : 'Transaksi penjualan berhasil disimpan!');
+      toast('success', wasEditMode ? 'Perubahan transaksi disimpan!' : 'Transaksi penjualan berhasil disimpan!');
     }
 
-    resetFormTransaksi({ cancelEdit: true, keepFloatingCustomer: Boolean(lastSavedCustomer) });
-    if (lastSavedCustomer) {
+    await resetFormTransaksi({ cancelEdit: true, keepFloatingCustomer: !wasEditMode && Boolean(lastSavedCustomer) });
+    if (!wasEditMode && lastSavedCustomer) {
       _showFloatingNewTrxButton(lastSavedCustomer);
+    }
+    if (wasEditMode) {
+      if (typeof window.fetchBalances === 'function') window.fetchBalances({ silent: true }).catch(() => {});
+      if (typeof window.fetchTransactions === 'function') window.fetchTransactions({ force: true, showLoading: false }).catch(() => {});
+      if (typeof window.changeTab === 'function') window.changeTab('riwayat');
     }
 
     return response;
@@ -1356,11 +1378,24 @@ function renderFormPembelian() {
     _pembelianItems = [{ stok_id: null, nama_barang: '', qty: 1, harga_beli: 0, kategori: kat.default_kategori_pembelian }];
   }
 
+  const editPbDibayar = (editMode && activeEditTrx) ? Math.max(0, Number(activeEditTrx.keluar || 0)) : 0;
+  let editPbKat = String(kat.default_kategori_pembelian || 'PEMBELIAN').toUpperCase();
+  if (editMode && activeEditTrx) {
+    const _pbKetMatch = String(activeEditTrx.keterangan || '').match(/^\s*\[([^\]]+)\]/);
+    const _pbItemKat = (_pembelianItems[0] && _pembelianItems[0].kategori) ? String(_pembelianItems[0].kategori).trim().toUpperCase() : '';
+    const _pbCandidate = String((_pbKetMatch && _pbKetMatch[1]) || _pbItemKat || '').trim().toUpperCase();
+    const _pbAllowed = ['STOK', 'ALAT', String(kat.pembelian || 'PEMBELIAN').toUpperCase()];
+    if (_pbAllowed.includes(_pbCandidate)) editPbKat = _pbCandidate;
+  }
+  const _pbDefaultMetode = (editMode && activeEditTrx && activeEditTrx.metode)
+    ? String(activeEditTrx.metode).trim()
+    : (shop?.default_cash_metode || '');
+
   const metodeHtml = (typeof generatePaymentMethodHTML === 'function')
     ? generatePaymentMethodHTML({
         name: 'pb-metode',
         idPrefix: 'pb-metode',
-        selected: shop?.default_cash_metode || '',
+        selected: _pbDefaultMetode,
         includeBendahara: true,
         includeShopee: false,
         refWrapperId: 'pb-metode-ref-wrapper',
@@ -1370,7 +1405,7 @@ function renderFormPembelian() {
     : '';
 
   const editBanner = (editMode && activeEditId)
-    ? `<div class="flex items-center justify-between gap-2 p-3 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold"><span>Mode Edit Pembelian: <span class="font-mono">${escapeHtml(activeEditId)}</span></span><button type="button" onclick="resetFormTransaksi({ cancelEdit: true })" class="px-3 py-1 rounded-xl bg-white border border-amber-300">Batal</button></div>`
+    ? `<div class="flex items-center justify-between gap-2 p-3 rounded-2xl bg-amber-50 border border-amber-200 text-amber-800 text-xs font-bold"><span>Mode Edit Pembelian: <span class="font-mono">${escapeHtml(activeEditId)}</span></span><button type="button" onclick="cancelEditToRiwayat()" class="px-3 py-1 rounded-xl bg-white border border-amber-300">Batal Edit</button></div>`
     : '';
 
   container.innerHTML = [
@@ -1393,9 +1428,9 @@ function renderFormPembelian() {
     '        <div>',
     '          <label for="pb-kategori" class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">Jenis Pembelian</label>',
     '          <select id="pb-kategori" class="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold outline-none focus:ring-2 focus:ring-indigo-500">',
-    `            <option value="STOK">STOK (Tambah Qty Barang)</option>`,
-    `            <option value="ALAT">ALAT / PERLENGKAPAN</option>`,
-    `            <option value="${escapeAttr(kat.pembelian)}">${escapeHtml(kat.pembelian)}</option>`,
+    `            <option value="STOK"${editPbKat === 'STOK' ? ' selected' : ''}>STOK (Tambah Qty Barang)</option>`,
+    `            <option value="ALAT"${editPbKat === 'ALAT' ? ' selected' : ''}>ALAT / PERLENGKAPAN</option>`,
+    `            <option value="${escapeAttr(kat.pembelian)}"${editPbKat === String(kat.pembelian || '').toUpperCase() ? ' selected' : ''}>${escapeHtml(kat.pembelian)}</option>`,
     '          </select>',
     '        </div>',
     '      </div>',
@@ -1415,7 +1450,7 @@ function renderFormPembelian() {
     '        </div>',
     '        <div>',
     '          <label for="pb-dibayar" class="block text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-1">Dibayar Sekarang (Kosong = 0)</label>',
-    '          <input type="text" inputmode="numeric" id="pb-dibayar" oninput="maskNominal(this); calcPembelianTotal()" placeholder="0" class="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-right font-mono outline-none focus:ring-2 focus:ring-indigo-500">',
+    `          <input type="text" inputmode="numeric" id="pb-dibayar" value="${editPbDibayar > 0 ? maskNominal(editPbDibayar) : ''}" oninput="maskNominal(this); calcPembelianTotal()" placeholder="0" class="w-full px-3 py-2.5 bg-slate-50 border border-slate-200 rounded-xl text-sm font-bold text-right font-mono outline-none focus:ring-2 focus:ring-indigo-500">`,
     '        </div>',
     '        <div class="rounded-2xl bg-slate-900 text-white p-4 space-y-1.5">',
     '          <div class="flex justify-between items-baseline">',
@@ -1547,7 +1582,7 @@ async function savePembelian() {
     type: kat.pembelian,
     oldId: (editMode && activeEditId) ? activeEditId : null,
     id: (editMode && activeEditId) ? activeEditId : undefined,
-    waktu_klien: getWaktuKlien(),
+    waktu_klien: (editMode && activeEditTrx && activeEditTrx.waktu) ? activeEditTrx.waktu : getWaktuKlien(),
     supplier,
     subjek: supplier,
     kategori: kategoriBeli,
@@ -1573,8 +1608,14 @@ async function savePembelian() {
   if (typeof showLoading === 'function') showLoading('Menyimpan pembelian...');
   try {
     const res = await runScript(payload);
-    if (typeof toast === 'function') toast('success', 'Pembelian berhasil disimpan!');
-    resetFormTransaksi({ cancelEdit: true });
+    const wasEditMode = Boolean(editMode);
+    if (typeof toast === 'function') toast('success', wasEditMode ? 'Perubahan pembelian berhasil disimpan!' : 'Pembelian berhasil disimpan!');
+    await resetFormTransaksi({ cancelEdit: true });
+    if (wasEditMode) {
+      if (typeof window.fetchBalances === 'function') window.fetchBalances({ silent: true }).catch(() => {});
+      if (typeof window.fetchTransactions === 'function') window.fetchTransactions({ force: true, showLoading: false }).catch(() => {});
+      if (typeof window.changeTab === 'function') window.changeTab('riwayat');
+    }
     return res;
   } catch (err) {
     console.error('[transaksi-form] savePembelian error:', err);
@@ -1855,6 +1896,155 @@ async function saveOperasional() {
 // ============================================================================
 // RESET FORM & TRANSAKSI BARU PELANGGAN SAMA
 // ============================================================================
+async function cancelEditToRiwayat() {
+  await resetFormTransaksi({ cancelEdit: true });
+  if (typeof window.changeTab === 'function') {
+    window.changeTab('riwayat');
+  }
+}
+if (typeof window !== 'undefined') window.cancelEditToRiwayat = cancelEditToRiwayat;
+
+function _parseItemsForEdit(detailJson) {
+  if (Array.isArray(detailJson)) return detailJson;
+  if (typeof detailJson === 'string' && detailJson.trim()) {
+    try {
+      const parsed = JSON.parse(detailJson);
+      if (Array.isArray(parsed)) return parsed;
+      if (parsed && Array.isArray(parsed.items)) return parsed.items;
+    } catch (_) {}
+  } else if (detailJson && typeof detailJson === 'object' && Array.isArray(detailJson.items)) {
+    return detailJson.items;
+  }
+  return [];
+}
+
+function loadTransactionForEdit(trx) {
+  if (!trx || !trx.id) {
+    if (typeof toast === 'function') toast('error', 'Data transaksi tidak valid untuk diedit.');
+    return false;
+  }
+  const katUpper = String(trx.kategori || '').trim().toUpperCase();
+  if (katUpper !== 'PENJUALAN' && katUpper !== 'PEMBELIAN') {
+    if (typeof toast === 'function') toast('warning', 'Mode Edit hanya mendukung transaksi Penjualan dan Pembelian.');
+    return false;
+  }
+
+  const rawItems = _parseItemsForEdit(trx.detail_json);
+  if (!rawItems.length) {
+    if (typeof toast === 'function') toast('warning', 'Rincian item transaksi kosong atau tidak dapat dibaca.');
+    return false;
+  }
+
+  const kat = _getKategoriSistem();
+  const shop = _getCurrentShopObj();
+
+  if (typeof window.clearLinkedPendingResi === 'function') {
+    window.clearLinkedPendingResi({ silent: true });
+  }
+  if (typeof isModePintas !== 'undefined') isModePintas = false;
+  document.body.classList.remove('mode-pintas-active');
+
+  if (katUpper === 'PENJUALAN') {
+    const mappedCart = rawItems.map((it) => {
+      const nama = String(it?.nama || it?.nama_barang || '').trim().toUpperCase();
+      const qtyRaw = Number(it?.qty ?? it?.jumlah ?? 1);
+      const qty = Number.isFinite(qtyRaw) && qtyRaw > 0 ? qtyRaw : 1;
+      const subRaw = Number(it?.subtotal ?? it?.total);
+      const hargaRaw = Number(it?.harga ?? it?.harga_satuan ?? it?.price);
+      const harga = Number.isFinite(hargaRaw) ? hargaRaw : (Number.isFinite(subRaw) && qty > 0 ? subRaw / qty : 0);
+      const rule = (typeof _matchSpecialSingleItem === 'function') ? _matchSpecialSingleItem(nama) : null;
+      return {
+        stok_id: it?.stok_id || null,
+        nama_barang: nama,
+        qty,
+        harga: Math.max(0, harga),
+        harga_master: Math.max(0, harga),
+        kategori: String(it?.kategori || '').trim().toUpperCase(),
+        is_manual: Boolean(it?.is_manual),
+        max_qty: rule?.max_qty || null,
+        special_rule: rule || null
+      };
+    }).filter((it) => it.nama_barang);
+
+    if (!mappedCart.length) {
+      if (typeof toast === 'function') toast('warning', 'Tidak ada item valid pada transaksi ini.');
+      return false;
+    }
+
+    editMode = true;
+    activeEditId = String(trx.id);
+    activeEditTrx = trx;
+    cartItems = mappedCart;
+
+    const rawSub = String(trx.subjek || '').trim();
+    const normSub = rawSub.toUpperCase();
+    const normStripped = normSub.replace(/\s+\([A-Z]\)$/, '').trim();
+    let matchedCust = null;
+    if (normSub && normSub !== '-') {
+      const custPool = (typeof masterPelanggan !== 'undefined' && Array.isArray(masterPelanggan))
+        ? masterPelanggan
+        : (Array.isArray(window.masterPelanggan) ? window.masterPelanggan : []);
+      matchedCust = custPool.find((c) => String(c?.nama || '').trim().toUpperCase() === normSub)
+        || custPool.find((c) => String(c?.nama || '').trim().toUpperCase() === normStripped)
+        || null;
+    }
+    activePelangganObj = matchedCust;
+    selectedPaymentMethod = String(trx.metode || '').trim() || (shop?.default_cash_metode || '');
+
+    const orderTypes = (typeof _getOrderTypes === 'function')
+      ? _getOrderTypes()
+      : (typeof getOrderTypes === 'function' ? getOrderTypes() : []);
+    let matchedOrderType = _getDefaultOrderTypeKode();
+    if (trx.keterangan && Array.isArray(orderTypes) && orderTypes.length) {
+      const ketUp = String(trx.keterangan).toUpperCase();
+      const hitOt = orderTypes.find((o) => o && o.kode && ketUp.includes('[' + String(o.kode).toUpperCase() + ']'));
+      if (hitOt) matchedOrderType = String(hitOt.kode).toUpperCase();
+    }
+    currentOrderType = matchedOrderType;
+
+    if (typeof window.changeTab === 'function') {
+      window.changeTab('penjualan');
+    } else {
+      renderFormPenjualan();
+    }
+    return true;
+  }
+
+  const mappedPb = rawItems.map((it) => {
+    const nama = String(it?.nama || it?.nama_barang || '').trim().toUpperCase();
+    const qtyRaw = Number(it?.qty ?? it?.jumlah ?? 1);
+    const qty = Number.isFinite(qtyRaw) && qtyRaw > 0 ? qtyRaw : 1;
+    const subRaw = Number(it?.subtotal ?? it?.total);
+    const hargaRaw = Number(it?.harga ?? it?.harga_beli ?? it?.harga_satuan ?? it?.price);
+    const harga = Number.isFinite(hargaRaw) ? hargaRaw : (Number.isFinite(subRaw) && qty > 0 ? subRaw / qty : 0);
+    return {
+      stok_id: it?.stok_id || null,
+      nama_barang: nama,
+      qty,
+      harga_beli: Math.max(0, harga),
+      kategori: String(it?.kategori || kat.default_kategori_pembelian).trim().toUpperCase()
+    };
+  }).filter((it) => it.nama_barang);
+
+  if (!mappedPb.length) {
+    if (typeof toast === 'function') toast('warning', 'Tidak ada item valid pada pembelian ini.');
+    return false;
+  }
+
+  editMode = true;
+  activeEditId = String(trx.id);
+  activeEditTrx = trx;
+  _pembelianItems = mappedPb;
+
+  if (typeof window.changeTab === 'function') {
+    window.changeTab('pembelian');
+  } else {
+    renderFormPembelian();
+  }
+  return true;
+}
+if (typeof window !== 'undefined') window.loadTransactionForEdit = loadTransactionForEdit;
+
 async function resetFormTransaksi(options = {}) {
   if (options.confirm && window.Swal && typeof window.Swal.fire === 'function') {
     const res = await window.Swal.fire({

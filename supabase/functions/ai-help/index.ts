@@ -19,7 +19,7 @@ PETA APLIKASI & HAK AKSES:
   1. Penjualan: input transaksi, Mode Pintas (jika diaktifkan di pengaturan cabang), pilih pelanggan (Harga TOKO Aktif otomatis), Diskon (Rp), Estimasi WA (disembunyikan saat Mode Pintas aktif), dan bar Scan QR / Barcode / Cek Pending E-Commerce.
   2. Pembelian: catat stok/alat masuk dan kas keluar.
   3. Biaya / Operasional: catat beban operasional serta mode Refund (isi ID Transaksi Asal Opsional, Nama Pelanggan, Nominal Refund Rp wajib, dan Alasan Refund wajib; hanya arus kas keluar, tidak otomatis mengembalikan stok).
-  4. Riwayat & Laporan: lihat mutasi, filter (termasuk tombol filter cepat Revisi dengan badge jumlah), rekapan, memberi Catatan Revisi (penanda saja), membuka Mode Edit untuk transaksi salah input, dan hapus lunak (DIHAPUS via hapus_transaksi khusus Administrator - menyesuaikan stok & piutang/utang untuk transaksi non-resi; aturan lengkap di bagian 7).
+  4. Riwayat & Laporan: lihat mutasi, filter (termasuk tombol filter cepat Revisi dengan badge jumlah), rekapan, memberi Catatan Revisi (penanda saja), membuka Mode Edit (tombol Edit khusus Administrator untuk Penjualan & Pembelian non-resi yang belum dicicil), dan hapus lunak (DIHAPUS via hapus_transaksi khusus Administrator - menyesuaikan stok & piutang/utang untuk transaksi non-resi; aturan lengkap di bagian 7).
   5. Menu Lainnya: Utang (Daftar Utang), Piutang (Daftar Piutang), Transfer (Transfer Antar Dompet), Cancel (Riwayat Pembatalan - HANYA menampilkan transaksi berstatus DIHAPUS, berbeda dari Resi Pending CANCELLED maupun Retur Resi CANCELLED), dan Pending (Pesanan Pending).
 - Menu Khusus Administrator:
   1. Kelola Stok (navigasi bawah HP: Stok): Tambah Barang Baru, Edit Barang & Harga multi-toko, dan Cascade Update Kategori.
@@ -68,7 +68,7 @@ ALUR KERJA UTAMA:
    - Cancel (Riwayat Pembatalan) menampilkan transaksi DIHAPUS; Pending (Pesanan Pending) menampilkan pesanan tertunda lengkap dengan tombol bayar piutang dan tandai selesai (konfirmasi Tandai Order Selesai?).
 7. Penanganan Salah Input, Transaksi Batal, Hapus, Retur Resi & Refund:
    - Panduan Pilih Jalur Cepat (WAJIB bedakan 5 kondisi ini):
-     - Salah input item/qty/harga/diskon pada transaksi yang tetap valid -> gunakan Mode Edit (bukan Hapus dan bukan Refund).
+     - Salah input item/qty/harga/diskon pada transaksi yang tetap valid -> gunakan Mode Edit (tombol Edit di detail transaksi, khusus Administrator; bukan Hapus dan bukan Refund).
      - Transaksi batal total (non-resi) -> gunakan Hapus lunak (DIHAPUS) di Riwayat & Laporan (khusus Administrator).
      - Resi di daftar Resi Pending tidak jadi dikirim -> batalkan di daftar Resi Pending (status CANCELLED), bukan menu Cancel/DIHAPUS.
      - Paket e-commerce sudah diproses/dikirim lalu retur -> lewat alur backend/database Retur Resi (resi_return_log / resi_return_items), bukan hapus langsung di Riwayat dan saat ini belum ada menu input Retur Resi terpisah di tampilan web Kasir Blimi.
@@ -76,7 +76,7 @@ ALUR KERJA UTAMA:
 
    - Salah Input: Beda Catatan Revisi vs Mode Edit:
      - Catatan Revisi (di Riwayat & Laporan): hanya menyimpan teks penanda pada kolom catatan_revisi agar transaksi muncul di filter cepat Revisi (badge jumlah) dan filter lanjutan Hanya Revisi Aktif. Tindakan ini BELUM mengubah item, nominal, stok, maupun piutang.
-     - Mode Edit (tersedia untuk Penjualan dan Pembelian; tersedia tombol Batal Edit): digunakan untuk memperbaiki data transaksi aktual; kolom keterangan pada Mode Edit terisi awal dari catatan_revisi.
+     - Mode Edit (tombol Edit di detail Riwayat & Laporan, khusus Administrator, untuk Penjualan dan Pembelian non-resi yang belum dicicil Penerimaan Piutang/Pembayaran Utang; tersedia tombol Batal Edit): memperbarui data transaksi aktual secara atomik via process_transaction (mempertahankan waktu asli, membalik stok lama lalu menerapkan stok baru, serta merekonsiliasi piutang/utang); kolom keterangan pada Mode Edit terisi awal dari catatan_revisi.
      - Perubahan item/qty/harga (detail_json) dan diskon pada transaksi otomatis menyinkronkan tagihan ke tabel piutang melalui trigger trg_sync_piutang_from_detail_json.
      - Peringatan DP/masuk & Penerimaan Piutang: bila salah input menyentuh nominal DP/masuk, metode pembayaran, atau penjualan yang sudah pernah dialokasikan di Penerimaan Piutang (detail_json.allocations), cek ulang sisa piutang dan arus kas di menu Piutang serta Riwayat & Laporan agar tidak terjadi selisih saldo atau pencatatan ganda. Jangan menganggap transaksi lama terkunci permanen oleh database; bila nominal DP/masuk tidak berubah sebagaimana mestinya, eskalasikan pengecekan ke Administrator.
 
@@ -115,7 +115,7 @@ ALUR KERJA UTAMA:
 
 CATATAN UMUM & PEMECAHAN MASALAH:
 - Kartu KPI Pemasukan menampilkan arus kas masuk/keluar nyata (mengecualikan DIHAPUS dan TRANSFER/PINDAH). Karena itu penjualan yang belum lunas (status "Sisa ...") wajar tampil +Rp 0 pada kas masuk hingga ada pembayaran.
-- Perbedaan dampak stok & kas: Catatan Revisi hanya menandai transaksi (belum mengubah angka/stok); Mode Edit mengubah data aktual (perubahan item/diskon menyinkronkan tagihan piutang, tetapi cek ulang bila menyangkut DP/masuk atau Penerimaan Piutang); tombol Hapus di Riwayat & Laporan (non-resi) dan Retur Resi E-Commerce (backend) yang CONFIRMED ke WAREHOUSE (restocked_qty > 0, condition bukan LOST) otomatis menyesuaikan stok; Refund di Biaya / Operasional tetap hanya mencatat arus kas KELUAR dan tidak menambah stok otomatis; transaksi DIHAPUS tidak dihitung di KPI Pemasukan.
+- Perbedaan dampak stok & kas: Catatan Revisi hanya menandai transaksi (belum mengubah angka/stok); Mode Edit (khusus Administrator, non-resi yang belum dicicil) mengubah data aktual secara atomik (mempertahankan waktu asli, membalik stok lama lalu menerapkan stok baru, serta menyinkronkan ulang piutang/utang); tombol Hapus di Riwayat & Laporan (non-resi) dan Retur Resi E-Commerce (backend) yang CONFIRMED ke WAREHOUSE (restocked_qty > 0, condition bukan LOST) otomatis menyesuaikan stok; Refund di Biaya / Operasional tetap hanya mencatat arus kas KELUAR dan tidak menambah stok otomatis; transaksi DIHAPUS tidak dihitung di KPI Pemasukan.
 - Setelah pembaruan aplikasi baru, lakukan hard refresh (Ctrl + Shift + R di desktop) atau tutup dan buka ulang PWA di HP agar versi terbaru dimuat.
 - Bila pengguna mengalami error teknis atau selisih angka, minta mereka menyebutkan: (1) cabang aktif, (2) peran kasir/admin, (3) menu/tab yang dibuka, dan (4) pesan error atau tangkapan layar.`;
 

@@ -2354,6 +2354,83 @@ window._rw2MorePiutDetail = function () {
   _rw2UpdatePiutDetailDom();
 };
 
+function _rw2EscapeRegExp(str) {
+  return String(str || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function _rw2IsJenisOrderanEnabledForShop(shop) {
+  if (!shop || typeof shop !== 'object') return null;
+  if (shop.tampil_jenis_orderan !== undefined && shop.tampil_jenis_orderan !== null) {
+    return Boolean(shop.tampil_jenis_orderan);
+  }
+  return shop.tampilkan_jenis_orderan !== false;
+}
+
+function _rw2ShouldHideJenisOrderan(row = null) {
+  const activeShop = (typeof _getRiwayatShopObj === 'function') ? _getRiwayatShopObj() : null;
+  const getShop = (typeof getShopConfig === 'function') ? getShopConfig : null;
+
+  // Cabang non-admin: selalu ikuti flag cabang aktif
+  if (activeShop && !activeShop.is_admin) {
+    return _rw2IsJenisOrderanEnabledForShop(activeShop) === false;
+  }
+
+  // Administrator: cek cabang transaksi / filter cabang dulu, lalu flag Administrator
+  if (row && getShop) {
+    const rowBranch = (typeof _getTrxBranchKode === 'function') ? _getTrxBranchKode(row) : '';
+    if (rowBranch) {
+      const enabled = _rw2IsJenisOrderanEnabledForShop(getShop(rowBranch));
+      if (enabled === false) return true;
+      if (enabled === true) return false;
+    }
+  }
+
+  if (typeof _riwayatState !== 'undefined' && _riwayatState?.tokoKode && getShop) {
+    const filterKode = String(_riwayatState.tokoKode).trim();
+    if (filterKode && filterKode.toLowerCase() !== 'all' && filterKode.toLowerCase() !== 'semua') {
+      const enabled = _rw2IsJenisOrderanEnabledForShop(getShop(filterKode));
+      if (enabled === false) return true;
+      if (enabled === true) return false;
+    }
+  }
+
+  if (activeShop) {
+    return _rw2IsJenisOrderanEnabledForShop(activeShop) === false;
+  }
+  return false;
+}
+
+function _rw2FormatKeteranganTampil(row) {
+  const raw = String(row?.keterangan || '');
+  if (!raw || !_rw2ShouldHideJenisOrderan(row)) return raw;
+
+  const det = (typeof _parseTrxDetailJson === 'function') ? _parseTrxDetailJson(row) : null;
+  const codes = new Set();
+  const orderTypes = (typeof getOrderTypes === 'function') ? getOrderTypes() : [];
+  if (Array.isArray(orderTypes)) {
+    orderTypes.forEach((ot) => {
+      const k = String(ot?.kode || '').trim().toUpperCase();
+      if (k && k !== 'DIHAPUS') codes.add(k);
+    });
+  }
+  const detJenis = String(det?.jenis_orderan || row?.jenis_orderan || '').trim().toUpperCase();
+  if (detJenis && detJenis !== 'DIHAPUS') codes.add(detJenis);
+  if (codes.size === 0) codes.add('LAIN-LAIN');
+
+  const patterns = [...codes]
+    .sort((a, b) => b.length - a.length)
+    .map((c) => _rw2EscapeRegExp(c).replace(/\s*\/\s*/g, '\\s*\\/\\s*').replace(/\s+/g, '\\s+'));
+  const tagRe = new RegExp('\\[\\s*(?:' + patterns.join('|') + ')\\s*\\](?!\\s*Pesanan\\b)', 'gi');
+
+  return raw
+    .replace(tagRe, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+-\s+-\s+/g, ' - ')
+    .replace(/^\s*[-|•:,]+\s*/, '')
+    .replace(/\s*[-|•:,]+\s*$/, '')
+    .trim();
+}
+
 function _rw2RenderNormalOrRincian(listEl, pagEl, rows, detailed) {
   const pageSize = Math.max(10, Number(_riwayatState.pageSize || 30));
   const start = (Math.max(1, _riwayatState.page) - 1) * pageSize;
@@ -2430,7 +2507,7 @@ function _rw2RenderNormalOrRincian(listEl, pagEl, rows, detailed) {
       `      <p class="text-[10px] sm:text-[11px] text-slate-400 mt-0.5 font-mono">${_rw2Esc(_rw2FormatWaktu(r.waktu))} • ${_rw2Esc(methodLabel)}${r.id ? ' • ' + _rw2Esc(String(r.id)) : ''}</p>`,
       piutInfo
         ? `<p class="text-[11px] text-slate-600 mt-1 truncate">${_rw2Esc(piutInfo.summaryLine)}</p>${piutInfo.deletedNote ? `<p class="text-[10px] text-rose-600 mt-0.5 truncate">Dihapus: ${_rw2Esc(piutInfo.deletedNote)}</p>` : ''}`
-        : (r.keterangan ? `<p class="text-[11px] text-slate-600 mt-1 break-words">${_rw2Esc(r.keterangan)}</p>` : ''),
+        : (_rw2FormatKeteranganTampil(r) ? `<p class="text-[11px] text-slate-600 mt-1 break-words">${_rw2Esc(_rw2FormatKeteranganTampil(r))}</p>` : ''),
       itemsHtml,
       r.catatan_revisi ? `<p class="text-[10px] font-bold text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2 py-1 mt-1.5">Revisi: ${_rw2Esc(r.catatan_revisi)}</p>` : '',
       '    </div>',
@@ -3006,7 +3083,7 @@ function _rw2ExtractSalesItemsForRekap(row) {
   }
 
   const masuk = Math.max(0, Number(row?.masuk || 0));
-  const fallbackNama = String(row?.subjek || row?.keterangan || 'PENJUALAN').trim() || 'PENJUALAN';
+  const fallbackNama = String(row?.subjek || _rw2FormatKeteranganTampil(row) || 'PENJUALAN').trim() || 'PENJUALAN';
   return [{ nama: fallbackNama, qty: 1, subtotal: masuk }];
 }
 
@@ -3601,10 +3678,57 @@ function copyTrxText(idx) {
     billing.sisa > 0
       ? `Dibayar: ${_rw2Rp(billing.dibayar)} | Sisa Piutang: ${_rw2Rp(billing.sisa)} (${billing.piutangStatus || 'Belum Lunas'})`
       : (billing.piutangLunasSetelahDp ? `DP Awal: ${_rw2Rp(billing.masuk)} | Terbayar: ${_rw2Rp(billing.terbayar)} (Lunas)` : ''),
-    r.keterangan ? `Ket: ${r.keterangan}` : ''
+    _rw2FormatKeteranganTampil(r) ? `Ket: ${_rw2FormatKeteranganTampil(r)}` : ''
   ].filter(Boolean).join('\n');
 
   if (typeof clipboard === 'function') clipboard(lines, 'Ringkasan transaksi disalin!');
+}
+
+function _rw2ResolveIsMasuk(row) {
+  const masuk = Number(row?.masuk || 0);
+  const keluar = Number(row?.keluar || 0);
+  if (masuk > 0 || keluar > 0) {
+    return masuk >= keluar && masuk > 0;
+  }
+
+  const tipeUp = String(row?.tipe || '').trim().toUpperCase();
+  if (tipeUp === 'MASUK' || tipeUp === 'PEMASUKAN') return true;
+  if (tipeUp === 'KELUAR' || tipeUp === 'PENGELUARAN') return false;
+
+  const katUp = String(row?.kategori || '').trim().toUpperCase();
+  if (
+    katUp === 'PENJUALAN' ||
+    katUp === 'PENERIMAAN PIUTANG' ||
+    katUp === 'PELUNASAN PIUTANG' ||
+    katUp === 'PEMASUKAN' ||
+    katUp === 'MODAL' ||
+    (katUp.includes('PIUTANG') && !katUp.includes('HAPUS'))
+  ) {
+    return true;
+  }
+  if (
+    katUp === 'PEMBELIAN' ||
+    katUp === 'OPERASIONAL' ||
+    katUp === 'BIAYA' ||
+    katUp === 'PENGELUARAN' ||
+    katUp === 'STOK' ||
+    katUp === 'ALAT' ||
+    katUp === 'PRIVE' ||
+    katUp.includes('PEMBAYARAN UTANG') ||
+    katUp.includes('BAYAR UTANG')
+  ) {
+    return false;
+  }
+
+  if (typeof _rw2IsPenerimaanPiutang === 'function' && _rw2IsPenerimaanPiutang(row)) return true;
+
+  const det = (typeof _parseTrxDetailJson === 'function') ? _parseTrxDetailJson(row) : null;
+  if (det && typeof det === 'object') {
+    const detTipe = String(det.tipe || det.jenis_transaksi || '').trim().toUpperCase();
+    if (detTipe === 'MASUK' || detTipe === 'PEMASUKAN') return true;
+    if (detTipe === 'KELUAR' || detTipe === 'PENGELUARAN') return false;
+  }
+  return false;
 }
 
 function openTrxDetailModalByIdx(idx) {
@@ -3618,6 +3742,10 @@ function openTrxDetailModalByIdx(idx) {
   const billing = _rw2CalcBilling(r, items, detailObj);
   const isDel = _rw2IsDeleted(r);
   const waktuLabel = _rw2FormatWaktu(r.waktu);
+  const isMasukDet = _rw2ResolveIsMasuk(r);
+  const nominalTopHtml = isMasukDet
+    ? `<div><p class="text-[10px] font-bold uppercase text-slate-400">Masuk</p><p class="font-mono font-black text-emerald-600">${_rw2Esc(_rw2Rp(r.masuk || 0))}</p></div>`
+    : `<div><p class="text-[10px] font-bold uppercase text-slate-400">Keluar</p><p class="font-mono font-black text-rose-600">${_rw2Esc(_rw2Rp(r.keluar || 0))}</p></div>`;
 
   const canFetchDb = Boolean(r.id && typeof supabaseClient !== 'undefined' && supabaseClient);
   const needPiutangCheck = canFetchDb && billing.isPenjualan && !isDel && !billing.hasPiutang && billing.masuk < billing.totalTagihan;
@@ -3688,10 +3816,10 @@ function openTrxDetailModalByIdx(idx) {
   const html = [
     '<div class="space-y-3">',
     `  <div class="flex items-start justify-between gap-2"><div><h3 class="text-base font-black text-slate-800">${_rw2Esc(pel)}</h3><p class="text-[11px] font-mono text-slate-400">${_rw2Esc(waktuLabel)} • ID: ${_rw2Esc(r.id || '-')}</p></div><span class="px-2 py-0.5 rounded-full text-[10px] font-black ${isDel ? 'bg-rose-100 text-rose-700' : 'bg-blue-100 text-blue-700'}">${_rw2Esc(r.kategori || '-')}</span></div>`,
-    `  <div class="grid grid-cols-2 gap-2 text-xs bg-slate-50 p-3 rounded-xl"><div><p class="text-[10px] font-bold uppercase text-slate-400">Masuk</p><p class="font-mono font-black text-emerald-600">${_rw2Esc(_rw2Rp(r.masuk || 0))}</p></div><div><p class="text-[10px] font-bold uppercase text-slate-400">Keluar</p><p class="font-mono font-black text-rose-600">${_rw2Esc(_rw2Rp(r.keluar || 0))}</p></div><div><p class="text-[10px] font-bold uppercase text-slate-400">Metode</p><p class="font-bold text-slate-700">${_rw2Esc(_getDisplayMethodLabel(r.metode, false) || r.metode || '-')}</p></div><div><p class="text-[10px] font-bold uppercase text-slate-400">Sisa / Piutang</p><p id="rw2-det-sisa-top" data-trx-id="${_rw2Esc(trxIdStr)}" class="font-mono font-bold ${sisaTopCls}">${sisaTopInitial}</p></div></div>`,
+    `  <div class="grid grid-cols-2 sm:grid-cols-3 gap-2 text-xs bg-slate-50 p-3 rounded-xl">${nominalTopHtml}<div><p class="text-[10px] font-bold uppercase text-slate-400">Metode</p><p class="font-bold text-slate-700">${_rw2Esc(_getDisplayMethodLabel(r.metode, false) || r.metode || '-')}</p></div><div class="col-span-2 sm:col-span-1"><p class="text-[10px] font-bold uppercase text-slate-400">Sisa / Piutang</p><p id="rw2-det-sisa-top" data-trx-id="${_rw2Esc(trxIdStr)}" class="font-mono font-bold ${sisaTopCls}">${sisaTopInitial}</p></div></div>`,
     piutInfo
       ? `<p class="text-xs text-slate-600"><b>Ringkasan:</b> ${_rw2Esc(piutInfo.summaryLine)}</p>${piutInfo.deletedNote ? `<p class="text-xs text-rose-700 bg-rose-50 border border-rose-200 p-2 rounded-lg"><b>Info Hapus:</b> ${_rw2Esc(piutInfo.deletedNote)}</p>` : ''}`
-      : (r.keterangan ? `<p class="text-xs text-slate-600"><b>Keterangan:</b> ${_rw2Esc(r.keterangan)}</p>` : ''),
+      : (_rw2FormatKeteranganTampil(r) ? `<p class="text-xs text-slate-600"><b>Keterangan:</b> ${_rw2Esc(_rw2FormatKeteranganTampil(r))}</p>` : ''),
     r.catatan_revisi ? `<p class="text-xs text-amber-800 bg-amber-50 border border-amber-200 p-2 rounded-lg"><b>Catatan Revisi:</b> ${_rw2Esc(r.catatan_revisi)}</p>` : '',
     itemsTable,
     billingBox,
@@ -3699,6 +3827,7 @@ function openTrxDetailModalByIdx(idx) {
     (String(r?.kategori || '').trim().toLowerCase() === 'penjualan' ? `    <button type="button" onclick="if(typeof shareNotaJPG==='function') shareNotaJPG(_riwayatState.filteredRows[${idx}])" class="px-3 py-2 rounded-xl bg-blue-600 text-white text-xs font-black">Share Nota JPG</button>` : ''),
     `    <button type="button" onclick="copyTrxText(${idx})" class="px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold">Salin WA</button>`,
     `    <button type="button" onclick="openTrxRevisiModal(${idx})" class="px-3 py-2 rounded-xl bg-amber-500 text-white text-xs font-bold">Catat Revisi</button>`,
+    (_isRiwayatAdmin() && !isDel && ['penjualan', 'pembelian'].includes(String(r?.kategori || '').trim().toLowerCase())) ? `    <button type="button" onclick="startEditTransaction(${idx})" class="px-3 py-2 rounded-xl bg-indigo-600 text-white text-xs font-bold">Edit</button>` : '',
     (_isRiwayatAdmin() && !isDel) ? `    <button type="button" onclick="deleteTransactionSoft(${idx})" class="px-3 py-2 rounded-xl bg-rose-600 text-white text-xs font-bold">Hapus</button>` : '',
     '    <button type="button" onclick="if(typeof closeGeneralModal===\'function\') closeGeneralModal()" class="ml-auto px-3 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold">Tutup</button>',
     '  </div>',
@@ -3950,6 +4079,152 @@ async function _rw2RunPaidDeleteModal(row, previewData) {
     toast('success', parts.join(' • '));
   }
 }
+
+async function startEditTransaction(idx) {
+  const r = (_riwayatState.filteredRows || [])[idx];
+  if (!r || !supabaseClient) return;
+  if (!_isRiwayatAdmin()) {
+    if (typeof toast === 'function') toast('error', 'Hanya Administrator yang dapat mengedit transaksi.');
+    return;
+  }
+  if (typeof window.loadTransactionForEdit !== 'function') {
+    if (typeof toast === 'function') toast('error', 'Modul form edit belum termuat. Muat ulang halaman.');
+    return;
+  }
+  const katUpper = String(r.kategori || '').trim().toUpperCase();
+  if (katUpper !== 'PENJUALAN' && katUpper !== 'PEMBELIAN') {
+    if (typeof toast === 'function') toast('warning', 'Mode Edit hanya mendukung transaksi Penjualan dan Pembelian.');
+    return;
+  }
+
+  const showBlock = (msg) => {
+    if (window.Swal && typeof window.Swal.fire === 'function') {
+      window.Swal.fire({ icon: 'warning', title: 'Tidak Dapat Diedit', text: msg, confirmButtonColor: '#2563eb' });
+    } else if (typeof toast === 'function') {
+      toast('warning', msg, 5000);
+    }
+  };
+
+  if (typeof showLoading === 'function') showLoading('Memeriksa transaksi...');
+  try {
+    const { data: fresh, error: freshErr } = await supabaseClient
+      .from('transaksi')
+      .select('*')
+      .eq('id', r.id)
+      .maybeSingle();
+
+    if (freshErr) {
+      if (typeof toast === 'function') toast('error', 'Gagal membaca data terbaru: ' + freshErr.message);
+      return;
+    }
+    if (!fresh) {
+      showBlock(`Transaksi ${r.id} tidak ditemukan di database.`);
+      return;
+    }
+
+    const freshKat = String(fresh.kategori || '').trim().toUpperCase();
+    if (freshKat === 'DIHAPUS') {
+      showBlock(`Transaksi ${fresh.id} sudah berstatus DIHAPUS.`);
+      return;
+    }
+    if (freshKat !== 'PENJUALAN' && freshKat !== 'PEMBELIAN') {
+      showBlock(`Kategori ${fresh.kategori || '-'} belum didukung Mode Edit.`);
+      return;
+    }
+
+    const { data: resiImp, error: resiImpErr } = await supabaseClient
+      .from('resi_import_log')
+      .select('id')
+      .eq('transaksi_id', fresh.id)
+      .limit(1);
+    if (resiImpErr) {
+      if (typeof toast === 'function') toast('error', 'Gagal memeriksa resi_import_log: ' + resiImpErr.message);
+      return;
+    }
+    if (Array.isArray(resiImp) && resiImp.length > 0) {
+      showBlock(`Transaksi ${fresh.id} terhubung ke resi_import_log. Sesuaikan lewat alur resi/retur terlebih dahulu.`);
+      return;
+    }
+
+    const { data: resiRet, error: resiRetErr } = await supabaseClient
+      .from('resi_return_log')
+      .select('id')
+      .eq('transaksi_id', fresh.id)
+      .limit(1);
+    if (resiRetErr) {
+      if (typeof toast === 'function') toast('error', 'Gagal memeriksa resi_return_log: ' + resiRetErr.message);
+      return;
+    }
+    if (Array.isArray(resiRet) && resiRet.length > 0) {
+      showBlock(`Transaksi ${fresh.id} terhubung ke resi_return_log. Sesuaikan lewat alur retur terlebih dahulu.`);
+      return;
+    }
+
+    if (freshKat === 'PENJUALAN') {
+      const { data: prev, error: prevErr } = await supabaseClient.rpc('preview_hapus_penjualan_terbayar', { p_id: fresh.id });
+      if (!prevErr && prev && prev.success && Number(prev.pelunasan_ref || 0) > 0) {
+        const idsTxt = Array.isArray(prev.penerimaan_ids) && prev.penerimaan_ids.length
+          ? ` (${prev.penerimaan_ids.join(', ')})`
+          : '';
+        showBlock(`Nota ${fresh.id} sudah memiliki Penerimaan Piutang sebesar ${_rw2Rp(prev.pelunasan_ref)}${idsTxt}. Hapus atau sesuaikan pelunasan piutang terlebih dahulu.`);
+        return;
+      }
+
+      const { data: piut, error: piutErr } = await supabaseClient
+        .from('piutang')
+        .select('total_tagihan,dp,sisa_piutang,status')
+        .eq('id_penjualan', fresh.id)
+        .maybeSingle();
+      if (piutErr) {
+        if (typeof toast === 'function') toast('error', 'Gagal memeriksa piutang: ' + piutErr.message);
+        return;
+      }
+      if (piut) {
+        const selisihTerbayar = Math.max(0, Number(piut.total_tagihan || 0) - Number(piut.sisa_piutang || 0));
+        const dpDasar = Math.max(Number(fresh.masuk || 0), Number(piut.dp || 0));
+        if (selisihTerbayar > dpDasar + 0.01) {
+          showBlock(`Nota ${fresh.id} memiliki selisih pembayaran pada tabel piutang yang tidak tercatat sebagai DP awal. Periksa riwayat piutang terlebih dahulu.`);
+          return;
+        }
+      }
+    } else if (freshKat === 'PEMBELIAN') {
+      const [bySubjekRes, byKetRes, utangRes] = await Promise.all([
+        supabaseClient.from('transaksi').select('id,keterangan').ilike('kategori', 'PEMBAYARAN UTANG').eq('subjek', fresh.id).limit(10),
+        supabaseClient.from('transaksi').select('id,keterangan').ilike('kategori', 'PEMBAYARAN UTANG').ilike('keterangan', `%[${fresh.id}]%`).limit(10),
+        supabaseClient.from('utang').select('total_tagihan,dp,sisa_utang,status').eq('id_pembelian', fresh.id).maybeSingle()
+      ]);
+      if (bySubjekRes.error || byKetRes.error || utangRes.error) {
+        const errMsg = (bySubjekRes.error || byKetRes.error || utangRes.error).message;
+        if (typeof toast === 'function') toast('error', 'Gagal memeriksa utang: ' + errMsg);
+        return;
+      }
+      const payRows = [...(bySubjekRes.data || []), ...(byKetRes.data || [])]
+        .filter((row) => !/\[DIHAPUS/i.test(String(row?.keterangan || '')));
+      if (payRows.length > 0) {
+        const idsTxt = [...new Set(payRows.map((row) => row.id))].join(', ');
+        showBlock(`Pembelian ${fresh.id} sudah memiliki Pembayaran Utang aktif (${idsTxt}). Hapus atau sesuaikan pembayaran utang terlebih dahulu.`);
+        return;
+      }
+      if (utangRes.data) {
+        const ut = utangRes.data;
+        const selisihUtang = Math.max(0, Number(ut.total_tagihan || 0) - Number(ut.sisa_utang || 0));
+        const dpDasar = Math.max(Number(fresh.keluar || 0), Number(ut.dp || 0));
+        if (selisihUtang > dpDasar + 0.01) {
+          showBlock(`Pembelian ${fresh.id} memiliki selisih pembayaran pada tabel utang yang tidak tercatat sebagai DP awal. Periksa riwayat utang terlebih dahulu.`);
+          return;
+        }
+      }
+    }
+
+    if (typeof closeGeneralModal === 'function') closeGeneralModal();
+    window.loadTransactionForEdit(fresh);
+  } catch (err) {
+    if (typeof toast === 'function') toast('error', String(err?.message || err || 'Gagal membuka mode edit.'));
+  } finally {
+    if (typeof hideLoading === 'function') hideLoading();
+  }
+}
+if (typeof window !== 'undefined') window.startEditTransaction = startEditTransaction;
 
 async function deleteTransactionSoft(idx) {
   const r = (_riwayatState.filteredRows || [])[idx];
