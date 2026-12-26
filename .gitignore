@@ -1,12 +1,8 @@
 backups/
 backup/
-*.bak
 _backups/
+_backup_*/
+*.bak
 *.bak*
 audit_*.txt
-
 supabase/.temp/
-*.bak-*
-
-supabase/.temp/
-*.bak-*

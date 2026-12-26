@@ -327,9 +327,9 @@ function _kwGetPaymentMethods(options = {}) {
         ikon: 'wallet',
         is_aktif: true,
         is_bendahara: false,
-        butuh_referensi: /shopee/i.test(clean),
-        label_referensi: /shopee/i.test(clean) ? 'No. Pesanan Shopee' : 'No. Referensi',
-        placeholder_referensi: /shopee/i.test(clean) ? 'Contoh: 261218XXXX' : 'Masukkan nomor referensi...'
+        butuh_referensi: false,
+        label_referensi: 'No. Referensi',
+        placeholder_referensi: 'Masukkan nomor referensi...'
       };
     }
     if (!m || typeof m !== 'object') return null;
@@ -353,7 +353,7 @@ function _kwGetPaymentMethods(options = {}) {
     if (!m) return false;
     if (!includeInactive && !m.is_aktif) return false;
     if (!includeBendahara && m.is_bendahara) return false;
-    if (!includeShopee && /shopee/i.test(m.nama_db) && m.butuh_referensi) return false;
+    if (!includeShopee && (String(m.tipe || '').toLowerCase() === 'marketplace' || /shopee/i.test(m.nama_db))) return false;
     return true;
   });
 }
@@ -368,8 +368,8 @@ function _kwFindMethodMeta(namaDb) {
     nama_db: String(namaDb).trim(),
     label_tampil: String(namaDb).trim(),
     label_singkat: String(namaDb).trim(),
-    butuh_referensi: /shopee/i.test(clean),
-    label_referensi: /shopee/i.test(clean) ? 'No. Pesanan Shopee' : 'No. Referensi',
+    butuh_referensi: false,
+    label_referensi: 'No. Referensi',
     placeholder_referensi: 'Masukkan nomor referensi...'
   };
 }
