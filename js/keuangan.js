@@ -377,15 +377,6 @@ function _kwFindMethodMeta(namaDb) {
 function _kwGetDisplayMethodLabel(namaDb) {
   const raw = String(namaDb || '').trim();
   if (!raw) return '-';
-  const shop = _kwGetShop();
-  if (
-    shop &&
-    shop.default_cash_metode &&
-    shop.label_cash_saldo &&
-    raw.toLowerCase() === String(shop.default_cash_metode).trim().toLowerCase()
-  ) {
-    return String(shop.label_cash_saldo);
-  }
   const found = _kwFindMethodMeta(raw);
   return found ? (found.label_tampil || found.nama_db) : raw;
 }

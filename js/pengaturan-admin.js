@@ -521,6 +521,124 @@ function _cfgClearTokoLogo() {
   _cfgUpdateTokoLogoPreview('', 'Logo akan dihapus saat Anda menekan Simpan Cabang.', 'amber');
 }
 
+function _cfgBuildTokoCashOptionsHtml(selectedVal) {
+  const cur = String(selectedVal || '').trim();
+  const curLow = cur.toLowerCase();
+  const cashRows = (_cfgState.metodeRows || []).filter((m) => (
+    m && String(m.nama_db || '').trim() && String(m.tipe || '').trim().toLowerCase() === 'cash'
+  ));
+
+  const opts = ['<option value="">-- Otomatis / Tidak diatur --</option>'];
+  let matched = false;
+
+  cashRows.forEach((m) => {
+    const db = String(m.nama_db || '').trim();
+    const lbl = String(m.label_tampil || db).trim();
+    const isAktif = m.is_aktif !== false;
+    const isSel = Boolean(curLow && db.toLowerCase() === curLow);
+    if (!isAktif && !isSel) return;
+    if (isSel) matched = true;
+    const disp = (lbl && lbl.toLowerCase() !== db.toLowerCase()) ? (lbl + ' (' + db + ')') : db;
+    const suffix = isAktif ? '' : ' (nonaktif)';
+    opts.push('<option value="' + _cfgAttr(db) + '"' + (isSel ? ' selected' : '') + '>' + _cfgEsc(disp + suffix) + '</option>');
+  });
+
+  if (cur && !matched) {
+    opts.push('<option value="' + _cfgAttr(cur) + '" selected>' + _cfgEsc(cur + ' (di luar daftar cash aktif)') + '</option>');
+  }
+
+  return opts.join('');
+}
+
+function _cfgBuildSaldoKeysCheckboxHtml(currentKeys) {
+  const normKeys = Array.isArray(currentKeys)
+    ? currentKeys.map((k) => String(k || '').trim()).filter(Boolean)
+    : _cfgCsvToArr(currentKeys);
+  const selectedLow = new Set(normKeys.map((k) => k.toLowerCase()));
+  const matchedLow = new Set();
+  const renderedKeys = new Set();
+  const items = [];
+
+  (_cfgState.metodeRows || []).forEach((m) => {
+    if (!m || !m.punya_dompet_saldo) return;
+    const db = String(m.nama_db || '').trim();
+    const fKey = String(m.saldo_field_key || '').trim();
+    const keyVal = fKey || db;
+    if (!keyVal) return;
+
+    const kLow = keyVal.toLowerCase();
+    if (renderedKeys.has(kLow)) return;
+    renderedKeys.add(kLow);
+
+    const fLow = fKey.toLowerCase();
+    const dLow = db.toLowerCase();
+    const isChecked = Boolean((fLow && selectedLow.has(fLow)) || (dLow && selectedLow.has(dLow)));
+    if (isChecked) {
+      if (fLow) matchedLow.add(fLow);
+      if (dLow) matchedLow.add(dLow);
+    }
+
+    const title = String(m.label_tampil || db || keyVal).trim();
+    const isAktif = m.is_aktif !== false;
+    const badges = [];
+    if (m.is_bendahara) badges.push('<span class="px-1.5 py-0.5 rounded bg-purple-100 text-purple-700 text-[9px] font-bold">Bendahara</span>');
+    if (!isAktif) badges.push('<span class="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 text-[9px] font-bold">Nonaktif</span>');
+
+    items.push(
+      '<label class="flex items-start gap-2 p-2 rounded-lg border border-slate-200 bg-white hover:border-indigo-300 cursor-pointer transition-colors">' +
+        '<input type="checkbox" class="tk-saldo-key-cb mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500" value="' + _cfgAttr(keyVal) + '"' + (isChecked ? ' checked' : '') + '>' +
+        '<span class="min-w-0 leading-tight">' +
+          '<span class="block text-[11px] font-bold text-slate-700 break-words">' + _cfgEsc(title) + '</span>' +
+          '<span class="flex flex-wrap items-center gap-1 mt-0.5">' +
+            '<code class="text-[9px] font-mono text-slate-500">' + _cfgEsc(keyVal) + '</code>' +
+            badges.join('') +
+          '</span>' +
+        '</span>' +
+      '</label>'
+    );
+  });
+
+  normKeys.forEach((k) => {
+    const kLow = k.toLowerCase();
+    if (matchedLow.has(kLow) || renderedKeys.has(kLow)) return;
+    renderedKeys.add(kLow);
+    items.push(
+      '<label class="flex items-start gap-2 p-2 rounded-lg border border-amber-200 bg-amber-50/70 cursor-pointer">' +
+        '<input type="checkbox" class="tk-saldo-key-cb mt-0.5 rounded border-amber-400 text-amber-600 focus:ring-amber-500" value="' + _cfgAttr(k) + '" checked>' +
+        '<span class="min-w-0 leading-tight">' +
+          '<span class="block text-[11px] font-bold text-amber-900 break-words">' + _cfgEsc(k) + '</span>' +
+          '<span class="inline-block mt-0.5 px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[9px] font-bold">Kustom / di luar daftar dompet</span>' +
+        '</span>' +
+      '</label>'
+    );
+  });
+
+  if (!items.length) {
+    return '<p class="text-[11px] text-slate-400 italic col-span-full py-1">Belum ada dompet saldo terdaftar di Metode Pembayaran &amp; Dompet.</p>';
+  }
+  return items.join('');
+}
+
+function _cfgToggleAllSaldoKeys(checked) {
+  document.querySelectorAll('#tk-saldo-keys-wrap .tk-saldo-key-cb').forEach((el) => {
+    el.checked = Boolean(checked);
+  });
+}
+
+function _cfgReadSelectedSaldoKeys() {
+  const out = [];
+  const seen = new Set();
+  document.querySelectorAll('#tk-saldo-keys-wrap .tk-saldo-key-cb:checked').forEach((el) => {
+    const v = String(el.value || '').trim();
+    const lk = v.toLowerCase();
+    if (v && !seen.has(lk)) {
+      seen.add(lk);
+      out.push(v);
+    }
+  });
+  return out;
+}
+
 function _cfgEditTokoForm(kode) {
   const t = kode ? _cfgState.tokoRows.find((r) => String(r.kode) === String(kode)) : null;
   const curLogo = String(t?.logo_url || '').trim();
@@ -561,7 +679,7 @@ function _cfgEditTokoForm(kode) {
     '</div>',
     '<div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Ikon Lucide (jika tanpa inisial)</label><input id="tk-ikon" value="' + _cfgAttr(t?.ikon_lucide || '') + '" placeholder="store / lock" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono"></div>',
     '<div class="grid grid-cols-2 gap-2.5">',
-    '  <div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Metode Cash Default</label><input id="tk-cash" value="' + _cfgAttr(t?.default_cash_metode || '') + '" placeholder="Cash Muflih Print" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono"></div>',
+    '  <div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Metode Cash Default</label><select id="tk-cash" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-indigo-500">' + _cfgBuildTokoCashOptionsHtml(t?.default_cash_metode || '') + '</select></div>',
     '  <div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Label Cash Saldo</label><input id="tk-label-cash" value="' + _cfgAttr(t?.label_cash_saldo || 'M:') + '" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono"></div>',
     '</div>',
     '<div class="grid grid-cols-2 gap-2.5">',
@@ -569,7 +687,7 @@ function _cfgEditTokoForm(kode) {
     '  <div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Urutan</label><input type="number" id="tk-urutan" value="' + Number(t?.urutan ?? 10) + '" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono"></div>',
     '</div>',
     '<div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Filter Kategori Keys (pisah koma)</label><input id="tk-kat-filter" value="' + _cfgAttr(_cfgArrToCsv(t?.filter_kategori_keys)) + '" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"></div>',
-    '<div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Saldo Tampil Keys (pisah koma)</label><input id="tk-saldo-keys" value="' + _cfgAttr(_cfgArrToCsv(t?.saldo_tampil_keys)) + '" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono"></div>',
+    '<div class="space-y-1.5"><div class="flex flex-wrap items-center justify-between gap-2"><label class="block text-[10px] font-bold uppercase text-slate-500">Saldo Tampil di Header</label><div class="flex items-center gap-2 text-[10px] font-bold"><button type="button" onclick="_cfgToggleAllSaldoKeys(true)" class="text-indigo-600 hover:underline">Pilih semua</button><span class="text-slate-300">|</span><button type="button" onclick="_cfgToggleAllSaldoKeys(false)" class="text-slate-500 hover:underline">Kosongkan</button></div></div><div id="tk-saldo-keys-wrap" class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 p-2 rounded-xl bg-slate-50 border border-slate-200">' + _cfgBuildSaldoKeysCheckboxHtml(t?.saldo_tampil_keys) + '</div><p class="text-[10px] text-slate-400">Kosongkan semua centang untuk menampilkan semua dompet aktif. Dompet bendahara juga mengikuti centang Bendahara di bawah.</p></div>',
     '<div class="flex flex-wrap gap-3 pt-1 text-xs font-bold text-slate-700">',
     '  <label class="flex items-center gap-1.5"><input type="checkbox" id="tk-transaksi" ' + ((t ? t.bisa_transaksi !== false : true) ? 'checked' : '') + '><span>Bisa Transaksi</span></label>',
     '  <label class="flex items-center gap-1.5"><input type="checkbox" id="tk-pintas" ' + (t?.pakai_mode_pintas ? 'checked' : '') + '><span>Pakai Mode Pintas</span></label>',
@@ -608,7 +726,7 @@ async function _cfgSaveToko() {
     warna: String(document.getElementById('tk-warna')?.value || 'blue').trim(),
     urutan: parseInt(document.getElementById('tk-urutan')?.value || '10', 10) || 10,
     filter_kategori_keys: _cfgCsvToArr(document.getElementById('tk-kat-filter')?.value),
-    saldo_tampil_keys: _cfgCsvToArr(document.getElementById('tk-saldo-keys')?.value),
+    saldo_tampil_keys: _cfgReadSelectedSaldoKeys(),
     bisa_transaksi: Boolean(document.getElementById('tk-transaksi')?.checked),
     pakai_mode_pintas: Boolean(document.getElementById('tk-pintas')?.checked),
     default_mode_pintas: Boolean(document.getElementById('tk-def-pintas')?.checked),
@@ -935,6 +1053,7 @@ window.showPengaturanAdmin = showPengaturanAdmin;
 window._cfgToggleTokoAktif = _cfgToggleTokoAktif;
 window._cfgEditTokoForm = _cfgEditTokoForm;
 window._cfgSaveToko = _cfgSaveToko;
+window._cfgToggleAllSaldoKeys = _cfgToggleAllSaldoKeys;
 window._cfgDeleteToko = _cfgDeleteToko;
 window._cfgToggleMetodeAktif = _cfgToggleMetodeAktif;
 window._cfgEditMetodeForm = _cfgEditMetodeForm;
