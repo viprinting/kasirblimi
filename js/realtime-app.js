@@ -153,7 +153,7 @@ function _rtScheduleConfigRefresh(tableName) {
         await window.loadAppSettings({ force: true });
       }
       _rtApplyBrandingFromConfig();
-      if (tableName === 'metode_pembayaran') {
+      if (tableName === 'metode_pembayaran' || tableName === 'toko') {
         _rtScheduleBalanceRefresh();
       }
       window.dispatchEvent(new CustomEvent('appConfigUpdated', { detail: { table: tableName } }));

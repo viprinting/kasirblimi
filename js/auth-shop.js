@@ -641,6 +641,25 @@ function showBalanceLoading() {
   ].join('\n');
 }
 
+function _getCachedBalancesPayload() {
+  if (window.lastBalances && typeof window.lastBalances === 'object' && Object.keys(window.lastBalances).length > 0) {
+    return window.lastBalances;
+  }
+  if (window.balancesData && typeof window.balancesData === 'object' && Object.keys(window.balancesData).length > 0) {
+    return window.balancesData;
+  }
+  if (typeof currentBalances !== 'undefined' && Array.isArray(currentBalances) && currentBalances.length > 0) {
+    return { balances: currentBalances };
+  }
+  if (window.currentBalances && typeof window.currentBalances === 'object' && !Array.isArray(window.currentBalances) && Object.keys(window.currentBalances).length > 0) {
+    return window.currentBalances;
+  }
+  if (typeof saldoMap !== 'undefined' && saldoMap && typeof saldoMap === 'object' && Object.keys(saldoMap).length > 0) {
+    return saldoMap;
+  }
+  return null;
+}
+
 function renderBalancesUI(balancesPayload = null) {
   const container = document.getElementById('balance-container');
   if (!container) return;
@@ -648,18 +667,20 @@ function renderBalancesUI(balancesPayload = null) {
   const shop = activeShopConfig || (typeof getShopConfig === 'function' ? getShopConfig() : null);
   const wallets = getVisibleBalanceWallets(shop);
 
+  const effectivePayload = (balancesPayload !== null && balancesPayload !== undefined)
+    ? balancesPayload
+    : _getCachedBalancesPayload();
+
   const rawMap = {};
-  if (balancesPayload && Array.isArray(balancesPayload.balances)) {
-    balancesPayload.balances.forEach((b) => {
+  if (effectivePayload && Array.isArray(effectivePayload.balances)) {
+    effectivePayload.balances.forEach((b) => {
       if (b.saldo_field_key) rawMap[b.saldo_field_key] = Number(b.saldo || 0);
       if (b.nama_db) rawMap[String(b.nama_db).toLowerCase()] = Number(b.saldo || 0);
     });
-  } else if (balancesPayload && balancesPayload.legacy_map && typeof balancesPayload.legacy_map === 'object') {
-    Object.assign(rawMap, balancesPayload.legacy_map);
-  } else if (balancesPayload && typeof balancesPayload === 'object') {
-    Object.assign(rawMap, balancesPayload);
-  } else if (saldoMap && typeof saldoMap === 'object') {
-    Object.assign(rawMap, saldoMap);
+  } else if (effectivePayload && effectivePayload.legacy_map && typeof effectivePayload.legacy_map === 'object') {
+    Object.assign(rawMap, effectivePayload.legacy_map);
+  } else if (effectivePayload && typeof effectivePayload === 'object') {
+    Object.assign(rawMap, effectivePayload);
   }
 
   if (!wallets.length) {
@@ -727,10 +748,14 @@ function _bindAuthConfigRefresh() {
         currentShop = updated.nama;
       }
       updateIdentityUI();
-      if (!currentBalances.length && Object.keys(saldoMap || {}).length === 0) {
+      const cachedBalances = _getCachedBalancesPayload();
+      if (!cachedBalances) {
         showBalanceLoading();
+        if (typeof window.fetchBalances === 'function') {
+          window.fetchBalances({ silent: true }).catch(() => {});
+        }
       } else {
-        renderBalancesUI();
+        renderBalancesUI(cachedBalances);
       }
     } else {
       const selectorEl = document.getElementById('shop-selector');
