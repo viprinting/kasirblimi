@@ -528,7 +528,7 @@ function _cfgBuildTokoCashOptionsHtml(selectedVal) {
     m && String(m.nama_db || '').trim() && String(m.tipe || '').trim().toLowerCase() === 'cash'
   ));
 
-  const opts = ['<option value="">-- Otomatis / Tidak diatur --</option>'];
+  const opts = [];
   let matched = false;
 
   cashRows.forEach((m) => {
@@ -678,10 +678,7 @@ function _cfgEditTokoForm(kode) {
     '  <div><label class="block text-[9px] font-bold uppercase text-slate-400 mb-1">Atau URL / Path Logo Manual (opsional)</label><input id="tk-logo-url-manual" value="' + _cfgAttr(curIsData ? '' : curLogo) + '" oninput="_cfgOnTokoLogoManualInput(this.value)" placeholder="https://... atau icon-512x512.png" class="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-[11px] font-mono outline-none focus:ring-2 focus:ring-indigo-400"></div>',
     '</div>',
     '<div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Ikon Lucide (jika tanpa inisial)</label><input id="tk-ikon" value="' + _cfgAttr(t?.ikon_lucide || '') + '" placeholder="store / lock" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono"></div>',
-    '<div class="grid grid-cols-2 gap-2.5">',
-    '  <div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Metode Cash Default</label><select id="tk-cash" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-indigo-500">' + _cfgBuildTokoCashOptionsHtml(t?.default_cash_metode || '') + '</select></div>',
-    '  <div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Label Cash Saldo</label><input id="tk-label-cash" value="' + _cfgAttr(t?.label_cash_saldo || 'M:') + '" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono"></div>',
-    '</div>',
+    '<div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Metode Cash Default</label><select id="tk-cash" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-indigo-500">' + _cfgBuildTokoCashOptionsHtml(t?.default_cash_metode || '') + '</select></div>',
     '<div class="grid grid-cols-2 gap-2.5">',
     '  <div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Warna</label><input id="tk-warna" value="' + _cfgAttr(t?.warna || 'blue') + '" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs"></div>',
     '  <div><label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Urutan</label><input type="number" id="tk-urutan" value="' + Number(t?.urutan ?? 10) + '" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono"></div>',
@@ -711,6 +708,10 @@ async function _cfgSaveToko() {
   const label = String(document.getElementById('tk-label')?.value || '').trim();
   const nama = String(document.getElementById('tk-nama')?.value || label).trim();
   if (!kode || !label) { _cfgToast('warning', 'Kode dan Label Tampil wajib diisi.'); return; }
+  const defaultCashMetode = String(document.getElementById('tk-cash')?.value || '').trim();
+  if (!defaultCashMetode) { _cfgToast('warning', 'Metode Cash Default wajib dipilih. Pastikan minimal ada satu metode pembayaran aktif.'); return; }
+  const _prevToko = (Array.isArray(_cfgState?.tokoRows) ? _cfgState.tokoRows : []).find((x) => String(x?.kode || '').trim().toUpperCase() === kode);
+  const preservedLabelCashSaldo = String(_prevToko?.label_cash_saldo || 'M:').trim() || 'M:';
 
   const payload = {
     kode: kode,
@@ -721,8 +722,8 @@ async function _cfgSaveToko() {
     logo_url: String(document.getElementById('tk-logo')?.value || '').trim() || null,
     inisial: String(document.getElementById('tk-inisial')?.value || '').trim().toUpperCase() || null,
     ikon_lucide: String(document.getElementById('tk-ikon')?.value || '').trim() || null,
-    default_cash_metode: String(document.getElementById('tk-cash')?.value || '').trim() || null,
-    label_cash_saldo: String(document.getElementById('tk-label-cash')?.value || 'M:').trim(),
+    default_cash_metode: defaultCashMetode,
+    label_cash_saldo: preservedLabelCashSaldo,
     warna: String(document.getElementById('tk-warna')?.value || 'blue').trim(),
     urutan: parseInt(document.getElementById('tk-urutan')?.value || '10', 10) || 10,
     filter_kategori_keys: _cfgCsvToArr(document.getElementById('tk-kat-filter')?.value),
