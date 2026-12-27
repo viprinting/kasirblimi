@@ -1816,6 +1816,9 @@ async function saveOperasional() {
     }
 
     const keterangan = `${kat.prefix_refund}${idAsal ? '[' + idAsal + '] ' : ''}${alasan}`;
+    const ketDb = (pelanggan && pelanggan !== '-' && pelanggan !== kat.default_pelanggan)
+      ? `${keterangan} (${pelanggan})`
+      : keterangan;
     payload = {
       type: kat.pengembalian_dana_rpc,
       oldId: (editMode && activeEditId) ? activeEditId : null,
@@ -1824,13 +1827,15 @@ async function saveOperasional() {
       metode: metodeMeta.metodeDb,
       subjek: pelanggan,
       pelanggan,
+      nominal,
       total: nominal,
       keluar: nominal,
       ref_trx_id: idAsal || null,
-      keterangan,
+      ket: ketDb,
+      keterangan: ketDb,
       toko_kode: shop?.kode || null,
       toko_nama: shop?.nama || currentShop || null,
-      items: [{ nama: keterangan, qty: 1, harga: nominal, subtotal: nominal, kategori: kat.pengembalian_dana }]
+      items: [{ nama: ketDb, keterangan: ketDb, qty: 1, harga: nominal, nominal, subtotal: nominal, kategori: kat.pengembalian_dana }]
     };
   } else {
     const validItems = _operasionalItems
@@ -1847,7 +1852,11 @@ async function saveOperasional() {
     }
 
     const total = validItems.reduce((sum, it) => sum + it.harga, 0);
-    const subjek = String(document.getElementById('op-subjek')?.value || '').trim() || kat.default_supplier_operasional;
+    const defaultSup = kat.default_supplier_operasional || 'Operasional';
+    const subjek = String(document.getElementById('op-subjek')?.value || '').trim() || defaultSup;
+    const ketBase = validItems.map((it) => `${it.nama} (${formatRupiah(it.harga, false)})`).join('; ');
+    const isCustomSubjek = subjek && subjek !== '-' && subjek.toLowerCase() !== String(defaultSup).toLowerCase();
+    const ketSingle = isCustomSubjek ? `${subjek} - ${ketBase}` : ketBase;
 
     payload = {
       type: validItems.length > 1 ? 'OPERASIONAL_MULTI' : kat.operasional,
@@ -1856,15 +1865,21 @@ async function saveOperasional() {
       kategori: kat.operasional,
       metode: metodeMeta.metodeDb,
       subjek,
+      supplier: subjek,
+      isBayarNanti: false,
+      nominal: total,
       total,
       keluar: total,
-      keterangan: validItems.map((it) => `${it.nama} (${formatRupiah(it.harga, false)})`).join('; '),
+      ket: validItems.length > 1 ? ketBase : ketSingle,
+      keterangan: validItems.length > 1 ? ketBase : ketSingle,
       toko_kode: shop?.kode || null,
       toko_nama: shop?.nama || currentShop || null,
       items: validItems.map((it) => ({
         nama: it.nama,
+        keterangan: it.nama,
         qty: 1,
         harga: it.harga,
+        nominal: it.harga,
         subtotal: it.harga,
         kategori: kat.operasional
       }))
