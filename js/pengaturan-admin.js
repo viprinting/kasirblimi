@@ -752,9 +752,29 @@ async function _cfgSaveToko() {
 // ============================================================================
 // SUB-TAB 2: KELOLA METODE PEMBAYARAN & DOMPET
 // ============================================================================
+const _CFG_MIN_METODE_COUNT = 4;
+
+function _cfgIsProtectedMetode(m) {
+  if (!m) return true;
+  const lockedNames = new Set(['kas bendahara', 'shopee', 'rekening']);
+  const lockedSaldoKeys = new Set(['bendahara', 'bank']);
+  const db = String(m.nama_db || '').trim().toLowerCase();
+  const lbl = String(m.label_tampil || '').trim().toLowerCase();
+  const sk = String(m.saldo_field_key || '').trim().toLowerCase();
+  return lockedNames.has(db) || lockedNames.has(lbl) || lockedSaldoKeys.has(sk);
+}
+
 function _cfgRenderMetodeTab() {
+  const totalMetode = Array.isArray(_cfgState.metodeRows) ? _cfgState.metodeRows.length : 0;
+  const canDeleteAny = totalMetode > _CFG_MIN_METODE_COUNT;
   const rows = _cfgState.metodeRows.map((m) => {
     const aktif = m.is_aktif !== false;
+    const isProtected = _cfgIsProtectedMetode(m);
+    const deleteActionHtml = isProtected
+      ? '    <span class="px-2.5 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-slate-400 text-[11px] font-bold select-none" title="Kas Bendahara, Shopee, dan Rekening tidak dapat dihapus.">Terkunci</span>'
+      : (canDeleteAny
+          ? '    <button type="button" onclick="_cfgDeleteMetode(\'' + _cfgAttr(m.nama_db) + '\')" class="px-3 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 text-[11px] font-bold">Hapus</button>'
+          : '    <button type="button" disabled class="px-3 py-1.5 rounded-xl bg-slate-100 text-slate-400 text-[11px] font-bold cursor-not-allowed" title="Penghapusan dikunci karena hanya tersisa ' + totalMetode + ' dompet (minimal ' + _CFG_MIN_METODE_COUNT + ').">Hapus</button>');
     return [
       '<div class="modern-card p-4 space-y-2">',
       '  <div class="flex items-start justify-between gap-2">',
@@ -769,7 +789,8 @@ function _cfgRenderMetodeTab() {
       m.is_bendahara ? '    <span class="px-2 py-0.5 rounded bg-purple-100 text-purple-800">Bendahara</span>' : '',
       '    <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-600">Urutan: ' + (m.urutan ?? 0) + '</span>',
       '  </div>',
-      '  <div class="flex justify-end gap-1.5 pt-1">',
+      '  <div class="flex flex-wrap justify-end items-center gap-1.5 pt-1">',
+      deleteActionHtml,
       '    <button type="button" onclick="_cfgToggleMetodeAktif(\'' + _cfgAttr(m.nama_db) + '\', ' + (!aktif) + ')" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold">' + (aktif ? 'Nonaktifkan' : 'Aktifkan') + '</button>',
       '    <button type="button" onclick="_cfgEditMetodeForm(\'' + _cfgAttr(m.nama_db) + '\')" class="px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-700 text-white text-[11px] font-bold">Edit</button>',
       '  </div>',
@@ -779,7 +800,10 @@ function _cfgRenderMetodeTab() {
 
   return [
     '<div class="space-y-3">',
-    '  <div class="flex justify-end"><button type="button" onclick="_cfgEditMetodeForm(null)" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black"><i data-lucide="plus" class="w-4 h-4"></i><span>Tambah Dompet</span></button></div>',
+    '  <div class="flex flex-wrap items-center justify-between gap-2">',
+    '    <p class="text-[11px] font-medium ' + (canDeleteAny ? 'text-slate-500' : 'text-amber-700') + '">Tersisa <b>' + totalMetode + '</b> dompet (min. ' + _CFG_MIN_METODE_COUNT + '). Dompet <b>Kas Bendahara</b>, <b>Shopee</b>, dan <b>Rekening</b> terkunci permanen.' + (!canDeleteAny ? ' Penghapusan sementara dikunci.' : '') + '</p>',
+    '    <button type="button" onclick="_cfgEditMetodeForm(null)" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black"><i data-lucide="plus" class="w-4 h-4"></i><span>Tambah Dompet</span></button>',
+    '  </div>',
     '  <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">' + (rows || '<div class="modern-card p-6 text-center text-xs text-slate-400">Belum ada metode pembayaran.</div>') + '</div>',
     '</div>'
   ].join('\n');
@@ -793,6 +817,112 @@ async function _cfgToggleMetodeAktif(namaDb, nextVal) {
   }));
   if (!res) return;
   _cfgToast('success', 'Metode ' + namaDb + ' ' + (nextVal ? 'diaktifkan' : 'dinonaktifkan') + '.');
+  await _cfgRefreshAppConfig();
+  showPengaturanAdmin('menu-container', 'metode');
+}
+
+async function _cfgInvokeDeleteMetodeRpc(namaDb, allowWithTrx) {
+  if (!supabaseClient) return null;
+  let hash = _cfgReadAdminHash();
+  if (!hash) {
+    hash = await _cfgPromptAdminHash('Masukkan password administrator untuk menghapus dompet.');
+    if (!hash) return null;
+  }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const res = await supabaseClient.rpc('admin_delete_metode', {
+      p_admin_sha256: hash,
+      p_nama_db: namaDb,
+      p_allow_with_trx: Boolean(allowWithTrx)
+    });
+    if (res.error) {
+      _cfgToast('error', res.error.message || 'RPC admin_delete_metode gagal.', 4500);
+      return null;
+    }
+    const data = res.data || {};
+    if (data.ok === false && data.reason === 'UNAUTHORIZED' && attempt === 0) {
+      _cfgSaveAdminHash('');
+      hash = await _cfgPromptAdminHash('Sesi admin perlu verifikasi ulang. Masukkan password administrator.');
+      if (!hash) return null;
+      continue;
+    }
+    return data;
+  }
+  return null;
+}
+
+async function _cfgDeleteMetode(namaDb) {
+  const row = _cfgState.metodeRows.find((r) => String(r.nama_db) === String(namaDb));
+  if (!row) { _cfgToast('warning', 'Dompet tidak ditemukan.'); return; }
+
+  const label = row.label_tampil || row.nama_db;
+  if (_cfgIsProtectedMetode(row)) {
+    _cfgToast('warning', 'Dompet ' + label + ' dilindungi sistem dan tidak dapat dihapus.');
+    return;
+  }
+
+  const totalMetode = Array.isArray(_cfgState.metodeRows) ? _cfgState.metodeRows.length : 0;
+  if (totalMetode <= _CFG_MIN_METODE_COUNT) {
+    _cfgToast('warning', 'Tidak dapat menghapus dompet. Minimal harus tersisa ' + _CFG_MIN_METODE_COUNT + ' dompet.');
+    return;
+  }
+
+  const sisaSetelah = totalMetode - 1;
+  if (window.Swal) {
+    const ask = await window.Swal.fire({
+      icon: 'warning',
+      title: 'Hapus Permanen Dompet?',
+      html: 'Dompet <b>' + _cfgEsc(label) + '</b> (<code>' + _cfgEsc(row.nama_db) + '</code>) akan dihapus dari tabel <code>metode_pembayaran</code>.<br><span class="text-xs text-slate-500">Setelah dihapus akan tersisa <b>' + sisaSetelah + '</b> dompet. Baris riwayat di <code>transaksi</code> tidak ikut terhapus.</span>',
+      showCancelButton: true,
+      confirmButtonText: 'Ya, Hapus',
+      cancelButtonText: 'Batal',
+      confirmButtonColor: '#e11d48'
+    });
+    if (!ask.isConfirmed) return;
+  } else if (!window.confirm('Hapus permanen dompet ' + label + ' (' + row.nama_db + ')? Tersisa ' + sisaSetelah + ' dompet setelah dihapus.')) {
+    return;
+  }
+
+  let data = await _cfgInvokeDeleteMetodeRpc(row.nama_db, false);
+  if (!data) return;
+
+  if (data.ok === false && data.reason === 'HAS_TRANSACTIONS') {
+    const trxCount = Number(data.trx_count || 0);
+    const saldoFmt = 'Rp ' + new Intl.NumberFormat('id-ID').format(Math.round(Number(data.saldo_bersih || 0)));
+    const isAktifNow = data.is_aktif !== false;
+
+    if (window.Swal) {
+      const warn = await window.Swal.fire({
+        icon: 'warning',
+        title: 'Dompet Masih Memiliki Transaksi',
+        html: 'Dompet <b>' + _cfgEsc(label) + '</b> tercatat pada <b>' + trxCount + ' transaksi</b> (saldo aktif: <b>' + _cfgEsc(saldoFmt) + '</b>).<br><span class="text-xs text-slate-500">Jika tetap dihapus, riwayat transaksi tetap ada di database, tetapi saldonya tidak lagi dihitung di header kasir.</span>',
+        showConfirmButton: isAktifNow,
+        confirmButtonText: 'Nonaktifkan Saja',
+        confirmButtonColor: '#334155',
+        showDenyButton: true,
+        denyButtonText: 'Tetap Hapus Permanen',
+        denyButtonColor: '#e11d48',
+        showCancelButton: true,
+        cancelButtonText: 'Batal'
+      });
+      if (warn.isConfirmed && isAktifNow) {
+        await _cfgToggleMetodeAktif(row.nama_db, false);
+        return;
+      }
+      if (!warn.isDenied) return;
+    } else if (!window.confirm('Dompet ' + label + ' masih dipakai di ' + trxCount + ' transaksi (saldo aktif: ' + saldoFmt + '). Saldonya tidak akan lagi muncul di header. Tetap hapus permanen?')) {
+      return;
+    }
+
+    data = await _cfgInvokeDeleteMetodeRpc(row.nama_db, true);
+    if (!data) return;
+  }
+
+  if (data.ok === false) {
+    _cfgToast('error', data.message || data.reason || 'Penghapusan dompet ditolak server.', 5000);
+    return;
+  }
+
+  _cfgToast('success', 'Dompet ' + label + ' dihapus (tersisa ' + (data.sisa_dompet ?? sisaSetelah) + ' dompet).');
   await _cfgRefreshAppConfig();
   showPengaturanAdmin('menu-container', 'metode');
 }
@@ -1057,6 +1187,7 @@ window._cfgSaveToko = _cfgSaveToko;
 window._cfgToggleAllSaldoKeys = _cfgToggleAllSaldoKeys;
 window._cfgDeleteToko = _cfgDeleteToko;
 window._cfgToggleMetodeAktif = _cfgToggleMetodeAktif;
+window._cfgDeleteMetode = _cfgDeleteMetode;
 window._cfgEditMetodeForm = _cfgEditMetodeForm;
 window._cfgSaveMetode = _cfgSaveMetode;
 window._cfgSaveGlobal = _cfgSaveGlobal;
