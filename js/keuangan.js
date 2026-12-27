@@ -429,10 +429,22 @@ function _kwBuildPaymentCardsHTML(config = {}) {
   }
   const activeMethod = methods.find((m) => m.nama_db.toLowerCase() === selectedVal) || methods[0];
 
+  const _isCashMethod = (item) => {
+    const itemTipe = String(item?.tipe || '').trim().toLowerCase();
+    const itemName = String(item?.nama_db || '').trim().toLowerCase();
+    const defaultCash = String(shop?.default_cash_metode || '').trim().toLowerCase();
+    return itemTipe === 'cash' || (Boolean(defaultCash) && itemName === defaultCash);
+  };
+  const cashMethodCount = methods.filter(_isCashMethod).length;
+
   const cards = methods.map((m, idx) => {
     const isChecked = m.nama_db.toLowerCase() === selectedVal;
     const accent = _kwGetAccentClasses(m.warna);
-    const labelText = _kwGetDisplayMethodLabel(m.nama_db);
+    const labelText = _isCashMethod(m)
+      ? (cashMethodCount === 1
+        ? (String(m.form_group_key || '').trim() || 'Cash')
+        : String(m.label_tampil || m.nama_db || 'Cash').trim())
+      : _kwGetDisplayMethodLabel(m.nama_db);
     return [
       `<label for="${_kwAttr(idPrefix + '-' + idx)}" class="relative flex items-center gap-2 px-3 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-700 cursor-pointer select-none transition-all hover:border-slate-300 shadow-sm ${accent}">`,
       `  <input type="radio" id="${_kwAttr(idPrefix + '-' + idx)}" name="${_kwAttr(name)}" value="${_kwAttr(m.nama_db)}"`,
