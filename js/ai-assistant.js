@@ -1085,7 +1085,7 @@
     const panel = document.createElement('div');
     panel.id = 'ai-help-panel';
     panel.setAttribute('role', 'dialog');
-    panel.setAttribute('aria-label', 'Asisten Panduan Kasir Blimi');
+    panel.setAttribute('aria-label', 'Asisten Panduan ' + ((window.TENANT_CONFIG && window.TENANT_CONFIG.namaAplikasi) || 'Kasir & Arus Kas'));
     panel.className = 'hidden fixed inset-x-0 bottom-0 h-[82dvh] lg:inset-x-auto lg:right-6 lg:bottom-6 lg:w-[390px] lg:h-[580px] z-[999] bg-white lg:rounded-2xl rounded-t-2xl shadow-2xl border border-slate-200 flex flex-col overflow-hidden ai-help-anim';
 
     const chipButtonsHtml = LOCAL_FAQS
@@ -1098,7 +1098,7 @@
       '  <div class="min-w-0">' +
       '    <div class="flex items-center gap-2">' +
       '      <svg class="w-4 h-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.8L20 10.7l-6.1 1.9L12 18.4l-1.9-5.8L4 10.7l6.1-1.9L12 3z"/></svg>' +
-      '      <h3 class="text-sm font-bold truncate">Asisten Kasir Blimi</h3>' +
+      '      <h3 class="text-sm font-bold truncate">Asisten ' + ((window.TENANT_CONFIG && window.TENANT_CONFIG.namaAplikasi) || 'Kasir & Arus Kas') + '</h3>' +
       '    </div>' +
       '    <p id="ai-help-role-badge" class="text-[11px] text-indigo-100 truncate mt-0.5">Panduan Offline + AI Gemini</p>' +
       '  </div>' +
@@ -1236,7 +1236,7 @@
       parts.push(
         '<div class="bg-white border border-slate-200 rounded-2xl rounded-tl-sm p-3 text-slate-700 shadow-sm">' +
         '  <p class="font-bold text-slate-900 mb-1">Halo! Ada yang bisa dibantu?</p>' +
-        '  <p>Pilih tombol cepat di atas untuk panduan instan <strong>offline</strong>, atau ketik pertanyaan bebas seputar <strong>Kasir Blimi</strong>' +
+        '  <p>Pilih tombol cepat di atas untuk panduan instan <strong>offline</strong>, atau ketik pertanyaan bebas seputar <strong>' + ((window.TENANT_CONFIG && window.TENANT_CONFIG.namaAplikasi) || 'Kasir & Arus Kas') + '</strong>' +
         (ctx.role === 'admin' ? ' (termasuk menu Administrator).' : '.') +
         '  </p>' +
         '</div>'

@@ -1,8 +1,8 @@
 {
   "id": "./?app=kasirvip",
-  "name": "Kasir Blimi — Kasir & Arus Kas",
-  "short_name": "Kasir Blimi",
-  "description": "Aplikasi kasir, transaksi, stok, dan arus kas Kasir Blimi.",
+  "name": "Kasir & Arus Kas",
+  "short_name": "Kasir",
+  "description": "Aplikasi kasir, transaksi, stok, dan arus kas.",
   "start_url": "./index.html?app=kasirvip",
   "scope": "./",
   "display": "standalone",

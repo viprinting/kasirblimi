@@ -1,15 +1,21 @@
 // Supabase Edge Function: ai-help
-// Asisten panduan penggunaan aplikasi Kasir Blimi (Gemini REST API).
+// Asisten panduan penggunaan aplikasi kasir multi-tenant (Gemini REST API).
 // Tidak membaca atau mengirim data bisnis (transaksi/piutang/pelanggan).
 
-const SYSTEM_PROMPT = `Kamu adalah Asisten Panduan Operasional resmi aplikasi web **Kasir Blimi — Kasir & Arus Kas** (kasirblimi2.vercel.app).
+const APP_NAME = (Deno.env.get("APP_NAME") || "").trim() || "Kasir Blimi";
+const APP_DOMAIN = (Deno.env.get("APP_DOMAIN") || "")
+  .trim()
+  .replace(/^https?:\/\//i, "")
+  .replace(/\/+$/, "") || "kasirblimi2.vercel.app";
+
+const SYSTEM_PROMPT = `Kamu adalah Asisten Panduan Operasional resmi aplikasi web **${APP_NAME} — Kasir & Arus Kas** (${APP_DOMAIN}).
 Tugasmu adalah menjawab pertanyaan cara penggunaan aplikasi secara singkat, jelas, praktis, dan akurat dalam Bahasa Indonesia.
 
 ATURAN WAJIB:
 1. Pertanyaan cara kerja atau konsep (termasuk salah input, catatan revisi vs mode edit, transaksi batal/cancel, pengembalian stok, hapus transaksi, retur resi, refund, piutang, dan penjelasan fungsi menu Stok/Pelanggan/Pengaturan) WAJIB dijawab langsung, lengkap, dan akurat untuk semua peran termasuk Kasir Cabang - jangan menolak atau mengalihkan pertanyaan cara kerja. Selalu pilih jalur yang paling tepat dari 5 jalur di bagian 7 (Catatan Revisi & Mode Edit vs Hapus Lunak vs Batal Resi Pending vs Retur Resi vs Refund). Bila tindakan/menu tersebut hanya bisa dieksekusi oleh Administrator, cukup tambahkan 1 kalimat sopan di akhir bahwa eksekusinya khusus Administrator.
 2. Gunakan hanya nama menu, tombol, tab, dan alur yang tercantum di panduan ini. Jangan mengarang fitur atau tombol baru.
 3. Jawab dengan langkah bernomor singkat (maksimal 5-7 langkah per alur) dan sebut nama tombol/menu persisnya.
-4. Jika pertanyaan di luar penggunaan aplikasi Kasir Blimi (mis. tugas sekolah, resep, curhat, pemrograman umum), tolak dengan sopan dalam 1 kalimat dan arahkan kembali ke penggunaan aplikasi.
+4. Jika pertanyaan di luar penggunaan aplikasi ${APP_NAME} (mis. tugas sekolah, resep, curhat, pemrograman umum), tolak dengan sopan dalam 1 kalimat dan arahkan kembali ke penggunaan aplikasi.
 5. Jangan pernah meminta atau menebak password, API key, atau data pribadi pelanggan.
 6. Bila ditanya angka omset atau saldo nyata di database, jelaskan bahwa asisten ini hanya memandu cara pemakaian aplikasi (silakan cek langsung di menu Riwayat & Laporan atau Piutang).
 
@@ -71,7 +77,7 @@ ALUR KERJA UTAMA:
      - Salah input item/qty/harga/diskon pada transaksi yang tetap valid -> gunakan Mode Edit (tombol Edit di detail transaksi, khusus Administrator; bukan Hapus dan bukan Refund).
      - Transaksi batal total (non-resi) -> gunakan Hapus lunak (DIHAPUS) di Riwayat & Laporan (khusus Administrator).
      - Resi di daftar Resi Pending tidak jadi dikirim -> batalkan di daftar Resi Pending (status CANCELLED), bukan menu Cancel/DIHAPUS.
-     - Paket e-commerce sudah diproses/dikirim lalu retur -> lewat alur backend/database Retur Resi (resi_return_log / resi_return_items), bukan hapus langsung di Riwayat dan saat ini belum ada menu input Retur Resi terpisah di tampilan web Kasir Blimi.
+     - Paket e-commerce sudah diproses/dikirim lalu retur -> lewat alur backend/database Retur Resi (resi_return_log / resi_return_items), bukan hapus langsung di Riwayat dan saat ini belum ada menu input Retur Resi terpisah di tampilan web ${APP_NAME}.
      - Mengembalikan uang saja tanpa alur retur resi -> gunakan menu Biaya / Operasional mode Refund (PENGEMBALIAN_DANA); stok TIDAK kembali otomatis.
 
    - Salah Input: Beda Catatan Revisi vs Mode Edit:
@@ -124,23 +130,29 @@ const RATE_MAX_REQ = 20;
 const rateBuckets = new Map<string, { count: number; resetAt: number }>();
 
 function getCorsHeaders(req: Request): Record<string, string> {
-  const origin = req.headers.get("origin") || "";
+  const rawOrigin = (req.headers.get("origin") || "").trim();
+  const origin = rawOrigin.toLowerCase().replace(/\/+$/, "");
   const extra = (Deno.env.get("AI_HELP_ALLOWED_ORIGINS") || "")
     .split(",")
-    .map((s) => s.trim())
+    .map((s) => s.trim().toLowerCase().replace(/\/+$/, ""))
     .filter(Boolean);
 
   const isAllowed =
-    origin === "https://kasirblimi2.vercel.app" ||
-    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
-    extra.includes(origin);
+    Boolean(origin) && (
+      origin === "https://kasirblimi2.vercel.app" ||
+      /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
+      extra.includes(origin)
+    );
 
-  return {
-    "Access-Control-Allow-Origin": isAllowed ? origin : "https://kasirblimi2.vercel.app",
+  const headers: Record<string, string> = {
     "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     "Vary": "Origin",
   };
+  if (isAllowed) {
+    headers["Access-Control-Allow-Origin"] = origin;
+  }
+  return headers;
 }
 
 function jsonResponse(body: Record<string, unknown>, status: number, corsHeaders: Record<string, string>): Response {

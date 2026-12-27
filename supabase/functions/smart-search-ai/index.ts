@@ -9,25 +9,30 @@ let _catalogCache: { products: string[]; keywords: string[]; fetchedAt: number }
 
 function isOriginAllowed(origin: string): boolean {
   if (!origin) return true;
+  const normalized = origin.trim().toLowerCase().replace(/\/+$/, "");
   const extra = (Deno.env.get("AI_HELP_ALLOWED_ORIGINS") || "")
     .split(",")
-    .map((s) => s.trim())
+    .map((s) => s.trim().toLowerCase().replace(/\/+$/, ""))
     .filter(Boolean);
   return (
-    origin === "https://kasirblimi2.vercel.app" ||
-    /^https:\/\/kasirblimi[a-z0-9-]*\.vercel\.app$/i.test(origin) ||
-    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origin) ||
-    extra.includes(origin)
+    normalized === "https://kasirblimi2.vercel.app" ||
+    /^https:\/\/kasirblimi[a-z0-9-]*\.vercel\.app$/i.test(normalized) ||
+    /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(normalized) ||
+    extra.includes(normalized)
   );
 }
 
 function getCorsHeaders(origin: string, allowed: boolean): Record<string, string> {
-  return {
-    "Access-Control-Allow-Origin": allowed && origin ? origin : "https://kasirblimi2.vercel.app",
+  const normalized = origin.trim().toLowerCase().replace(/\/+$/, "");
+  const headers: Record<string, string> = {
     "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type",
     "Access-Control-Allow-Methods": "POST, OPTIONS",
     "Vary": "Origin",
   };
+  if (allowed && normalized) {
+    headers["Access-Control-Allow-Origin"] = normalized;
+  }
+  return headers;
 }
 
 function jsonResp(body: unknown, status: number, corsHeaders: Record<string, string>): Response {

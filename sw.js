@@ -1,10 +1,10 @@
 // Namespace cache unik agar tidak bentrok dengan aplikasi kasir lama di domain github.io yang sama
 const CACHE_PREFIX = 'kasirvip-cache-';
-const CACHE_NAME = `${CACHE_PREFIX}v57`;
+const CACHE_NAME = `${CACHE_PREFIX}v58`;
 const APP_SHELL = [
   './',
   './index.html',
-  './manifest.json?v=20261221-blimi1',
+  './manifest.json?v=20261227-tenant1',
   './icon-192x192.png?v=20261221-vip1',
   './icon-512x512.png?v=20261221-vip1'
 ];
