@@ -38,7 +38,7 @@ const RESI_SCHEMA = {
       },
     },
   },
-  required: ["platform", "no_pesanan", "no_resi", "pengirim_nama", "items"],
+  required: ["platform", "no_pesanan", "pengirim_nama", "items"],
 };
 
 const GRID_RESI_SCHEMA: Record<string, unknown> = {
@@ -219,10 +219,11 @@ async function callGeminiVision(params: {
     "Aturan:",
     "1. platform: pilih SHOPEE, TIKTOK, TOKOPEDIA, LAZADA, atau OTHER.",
     "2. no_pesanan: ambil nomor pesanan marketplace tanpa spasi. Kosongkan jika benar-benar tidak tertulis.",
-    "3. no_resi: ambil nomor resi/tracking/AWB tanpa spasi.",
-    "4. pengirim_nama: ambil nama pengirim / nama toko pengirim.",
-    "5. items: baca SEMUA baris daftar produk pada resi, gabungkan nama produk yang terpotong ke baris berikutnya, isi variasi & sku jika ada, dan qty sebagai integer >= 1.",
-    "6. Jika teks tidak terbaca atau buram, isi string kosong daripada mengarang.",
+    "3. no_resi: ambil nomor resi/tracking/AWB tanpa spasi. Kosongkan jika pengiriman Instant/Sameday memang tidak mencantumkan nomor resi.",
+    "4. ekspedisi: tulis nama kurir dan jenis layanan pengiriman persis dari label (contoh: 'SPX Instant', 'SPX Sameday', 'GoSend', 'GrabExpress', 'SPX Hemat', 'SPX Standard', 'J&T Cargo'). Jika tidak tertulis, kosongkan.",
+    "5. pengirim_nama: ambil nama pengirim / nama toko pengirim.",
+    "6. items: baca SEMUA baris daftar produk pada resi, gabungkan nama produk yang terpotong ke baris berikutnya, isi variasi & sku jika ada, dan qty sebagai integer >= 1.",
+    "7. Jika teks tidak terbaca atau buram, isi string kosong daripada mengarang.",
   ].join("\n");
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent`;

@@ -490,11 +490,16 @@
         else if (/\bID\s*EXPRESS\b/i.test(fullText)) courier = 'ID Express';
         else if (/\bNINJA\b/i.test(fullText)) courier = 'Ninja';
         else if (/\bLEX\b/i.test(fullText)) courier = 'LEX';
-        else if (/\bGOSEND\b/i.test(fullText)) courier = 'GoSend';
-        else if (/\bGRABEXPRESS\b|\bGRAB\s*EXPRESS\b/i.test(fullText)) courier = 'GrabExpress';
+        else if (/\b(GOSEND|GO[-_\s]*SEND|GOJEK|GO[-_\s]*JEK)\b/i.test(fullText)) courier = 'GoSend';
+        else if (/\b(GRABEXPRESS|GRAB[-_\s]*EXPRESS|GRAB\s*INSTANT|GRAB\s*SEND|GRABSEND)\b/i.test(fullText)) courier = 'GrabExpress';
+        else if (/\bLALAMOVE\b/i.test(fullText)) courier = 'Lalamove';
+        else if (/\bMAXIM\b/i.test(fullText)) courier = 'Maxim';
+        else if (/\bBORZO\b/i.test(fullText)) courier = 'Borzo';
 
         let svc = '';
-        if (/\b(INSTANT|INSTAN|SAMEDAY|SAME\s*DAY|GOSEND|GRABEXPRESS)\b/i.test(fullText)) svc = 'Instant / Sameday';
+        const _pdfSrcName = (typeof item !== 'undefined' && (item?.file?.name || item?.name || item?.fileName)) || '';
+        if (/\b(INSTANT|INSTAN|SAMEDAY|SAME[-_\s]*DAY|GOSEND|GO[-_\s]*SEND|GOJEK|GO[-_\s]*JEK|GRABEXPRESS|GRAB[-_\s]*EXPRESS|GRAB\s*INSTANT|GRAB\s*SEND|GRABSEND|LALAMOVE|MAXIM|BORZO)\b/i.test(fullText)) svc = 'Instant / Sameday';
+        else if (!noResi && /(?:^|[^a-z])(instan|instant|sameday|same[-_\s]*day|gosend|go[-_\s]*send|grabexpress|grab[-_\s]*express)(?:[^a-z]|$)/i.test(String(_pdfSrcName))) svc = 'Instant / Sameday';
         else if (/\b(KARGO|CARGO|JTR|GOKIL)\b/i.test(fullText)) svc = 'Kargo';
         else if (/\b(HEMAT|ECO|ECONOMY|EKONOMI)\b/i.test(fullText)) svc = 'Hemat';
         else if (/\b(STD|STANDARD|REG|REGULER|REGULAR|EZ)\b/i.test(fullText)) svc = 'Standard (Reguler)';
@@ -2323,12 +2328,18 @@ function _ubDetectShippingType(obj) {
     obj?.shipping_type,
     obj?.ekspedisi,
     obj?.kurir,
+    obj?.courier,
     obj?.raw_text,
     obj?.ocr_text,
     obj?.keterangan
   ].filter(Boolean).join(' ').toUpperCase();
 
-  if (/\b(INSTANT|SAMEDAY|SAME\s*DAY|GOSEND|GRABEXPRESS|GRAB\s*INSTANT|SHOPEE\s*INSTANT|SPX\s*INSTANT|INSTAN)\b/.test(blob)) {
+  if (/\b(INSTANT|SAMEDAY|SAME[-_\s]*DAY|GOSEND|GO[-_\s]*SEND|GOJEK|GO[-_\s]*JEK|GRABEXPRESS|GRAB[-_\s]*EXPRESS|GRAB\s*INSTANT|GRAB\s*SEND|GRABSEND|SHOPEE\s*INSTANT|SPX\s*INSTANT|LALAMOVE|MAXIM|BORZO|INSTAN)\b/.test(blob)) {
+    return 'INSTANT / SAMEDAY';
+  }
+  const noResiVal = String(obj?.no_resi || '').trim();
+  const srcFile = String(obj?.source_file || '').toUpperCase();
+  if (!noResiVal && srcFile && /(?:^|[^A-Z])(INSTAN|INSTANT|SAMEDAY|SAME[-_\s]*DAY|GOSEND|GO[-_\s]*SEND|GOJEK|GRABEXPRESS|GRAB[-_\s]*EXPRESS)(?:[^A-Z]|$)/.test(srcFile) && !/\b(REGULER|REGULAR|HEMAT|ECONOMY|EKONOMI|KARGO|CARGO|JTR|STANDARD)\b/.test(blob)) {
     return 'INSTANT / SAMEDAY';
   }
   if (/\b(REGULER|REGULAR|HEMAT|ECONOMY|EKONOMI|KARGO|CARGO|JTR|SICEPAT\s*GOKIL|SPX\s*HEMAT|SPX\s*STANDARD|JNT\s*CARGO|ANTERAJA)\b/.test(blob)) {

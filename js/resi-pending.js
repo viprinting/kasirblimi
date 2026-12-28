@@ -2369,7 +2369,11 @@ async function applyPendingResiToForm() {
     platform: resi.platform,
     shop_label: resi.shop_label,
     account_type: resi.account_type,
-    toko_kode: resi.toko_kode
+    toko_kode: resi.toko_kode,
+    source_file: resi.source_file || '',
+    ekspedisi: resi.ekspedisi || (resi.raw_payload && resi.raw_payload.ekspedisi) || '',
+    courier: resi.courier || (resi.raw_payload && resi.raw_payload.courier) || '',
+    raw_payload: (resi.raw_payload && typeof resi.raw_payload === 'object') ? resi.raw_payload : null
   };
 
   if (typeof renderCartRows === 'function') renderCartRows();
