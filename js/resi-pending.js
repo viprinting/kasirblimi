@@ -461,6 +461,84 @@ function _markPendingResiRemovedLocally(resiId) {
   }
 }
 
+/* RESI_REOPEN_V1 */
+const _RESI_ADMIN_HASH_KEY = 'kasirvip_admin_sha256';
+
+function unmarkPendingResiLocally(resiId) {
+  const idStr = String(resiId ?? '').trim();
+  if (!idStr || !_resiState || !_resiState.recentlyConfirmedIds) return;
+  _resiState.recentlyConfirmedIds.delete(idStr);
+}
+window.unmarkPendingResiLocally = unmarkPendingResiLocally;
+
+function _resiReadAdminHash() {
+  try { return String(sessionStorage.getItem(_RESI_ADMIN_HASH_KEY) || '').trim().toLowerCase(); } catch (_) { return ''; }
+}
+
+function _resiSaveAdminHash(hash) {
+  try {
+    if (hash) sessionStorage.setItem(_RESI_ADMIN_HASH_KEY, String(hash).trim().toLowerCase());
+    else sessionStorage.removeItem(_RESI_ADMIN_HASH_KEY);
+  } catch (_) {}
+}
+
+async function _resiSha256(plainText) {
+  if (!window.crypto || !window.crypto.subtle) {
+    throw new Error('Browser tidak mendukung SHA-256 (gunakan HTTPS atau localhost).');
+  }
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(plainText || '')));
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function _resiPromptAdminHash(msg) {
+  let plain = '';
+  if (window.Swal && typeof window.Swal.fire === 'function') {
+    const res = await window.Swal.fire({
+      title: 'Konfirmasi Password Admin',
+      text: msg || 'Masukkan password administrator untuk melanjutkan.',
+      input: 'password',
+      inputPlaceholder: 'Password administrator...',
+      showCancelButton: true,
+      confirmButtonText: 'Verifikasi',
+      cancelButtonText: 'Batal',
+      confirmButtonColor: '#2563eb',
+      inputValidator: (v) => (!v ? 'Password wajib diisi.' : undefined)
+    });
+    if (!res.isConfirmed) return null;
+    plain = String(res.value || '');
+  } else {
+    const p = window.prompt(msg || 'Masukkan password administrator:');
+    if (p === null || !p) return null;
+    plain = String(p);
+  }
+
+  let hash = '';
+  try {
+    hash = String(await _resiSha256(plain)).trim().toLowerCase();
+  } catch (err) {
+    _resiToast('error', err.message || 'Gagal memproses hash password.', 4500);
+    return null;
+  }
+
+  const check = await supabaseClient.rpc('verify_admin_password', { p_password_sha256: hash });
+  if (check.error) {
+    _resiToast('error', check.error.message || 'Gagal verifikasi admin.', 4500);
+    return null;
+  }
+  if (check.data !== true) {
+    _resiToast('error', 'Password administrator salah.', 4000);
+    return null;
+  }
+  _resiSaveAdminHash(hash);
+  return hash;
+}
+
+async function _resiEnsureAdminHash(msg) {
+  const cached = _resiReadAdminHash();
+  if (cached) return cached;
+  return _resiPromptAdminHash(msg);
+}
+
 async function refreshResiPendingList(options = {}) {
   if (!supabaseClient) return _resiState.pendingRows;
   const limit = Number(options.limit || 50);
@@ -864,80 +942,132 @@ async function lookupAndPromptResi(rawCode) {
       return false;
     }
 
-    const resi = data.resi || {};
+    let lookupData = data;
+    let resi = lookupData.resi || {};
     const dupTrx = await _checkResiAlreadyInTransaksi(resi.no_resi || cleanCode, resi.no_pesanan || '');
-    if (dupTrx && resi.status !== 'CANCELLED') {
+    if (dupTrx) {
+      closeLookupLoading();
       _clearResiScanInput();
-      await Swal.fire({
-        icon: 'warning',
-        title: 'Resi Sudah Pernah Diinput',
-        html: [
-          '<div class="text-left text-xs space-y-1.5">',
-          '  <p><b>No. Resi:</b> ' + _resiEsc(resi.no_resi || cleanCode) + '</p>',
-          '  <p><b>ID Transaksi:</b> <span class="font-mono font-bold">' + _resiEsc(dupTrx.id) + '</span></p>',
-          '  <p class="text-slate-500">' + _resiEsc(dupTrx.keterangan || '') + '</p>',
-          '</div>'
-        ].join(''),
-        confirmButtonColor: '#2563eb'
-      });
+      if (window.Swal && typeof window.Swal.fire === 'function') {
+        await window.Swal.fire({
+          icon: 'warning',
+          title: 'Resi Sudah Pernah Diinput',
+          html: [
+            '<div class="text-left text-xs space-y-1.5">',
+            '  <p><b>No. Resi:</b> ' + _resiEsc(resi.no_resi || cleanCode) + '</p>',
+            '  <p><b>ID Transaksi:</b> <span class="font-mono font-bold">' + _resiEsc(dupTrx.id) + '</span></p>',
+            '  <p class="text-slate-500">' + _resiEsc(dupTrx.keterangan || '') + '</p>',
+            '</div>'
+          ].join(''),
+          confirmButtonColor: '#2563eb'
+        });
+      }
       _resiToast('warning', 'Resi sudah ada di transaksi ' + dupTrx.id + '.');
       _clearResiScanInput();
       return false;
     }
 
     if (resi.status === 'CANCELLED') {
-      const canRescan = window.Swal
+      closeLookupLoading();
+      const canReopen = (window.Swal && typeof window.Swal.fire === 'function')
         ? (await window.Swal.fire({
             icon: 'warning',
             title: 'Resi Pernah Dibatalkan (CANCELLED)',
             html: [
               '<div class="text-left text-xs space-y-1.5">',
               '  <p>Pesanan <b>' + _resiEsc(resi.no_pesanan || '-') + '</b>' + (resi.no_resi ? ' (Resi: <span class="font-mono font-bold">' + _resiEsc(resi.no_resi) + '</span>)' : '') + ' sebelumnya berstatus <b>CANCELLED</b>.</p>',
-              '  <p class="text-slate-600">Apakah Anda ingin <b>menghapus data resi cancel sebelumnya</b> agar dapat discan ulang / di-upload ulang kembali?</p>',
+              '  <p class="text-slate-600">Aktifkan ulang resi ini ke antrean <b>PENDING_REVIEW</b>? Data resi, pelanggan, dan mapping item tetap tersimpan (tidak dihapus) agar bisa langsung diverifikasi dan diinput ulang.</p>',
               '</div>'
             ].join(''),
             showCancelButton: true,
-            confirmButtonText: 'Hapus & Scan Ulang',
+            confirmButtonText: 'Aktifkan Ulang (Admin)',
             cancelButtonText: 'Batal',
             confirmButtonColor: '#2563eb',
             cancelButtonColor: '#64748b'
           })).isConfirmed
-        : window.confirm('Resi ' + (resi.no_pesanan || cleanCode) + ' sebelumnya CANCELLED. Hapus data lama dan scan ulang?');
+        : window.confirm('Resi ' + (resi.no_pesanan || cleanCode) + ' berstatus CANCELLED. Aktifkan ulang ke PENDING_REVIEW (data tidak dihapus)?');
 
-      if (!canRescan) {
+      if (!canReopen) {
         _clearResiScanInput();
         return false;
       }
 
-      // Hapus item anak & header CANCELLED lama agar tidak terdeteksi duplikat saat upload/scan ulang
-      try {
-        await supabaseClient.from('resi_import_items').delete().eq('resi_log_id', resi.id);
-      } catch (_) {}
-
-      const { error: delErr } = await supabaseClient
-        .from('resi_import_log')
-        .delete()
-        .eq('id', resi.id);
-
-      if (delErr) {
-        _resiToast('error', 'Gagal menghapus resi CANCELLED sebelumnya: ' + delErr.message, 4500);
+      let adminHash = await _resiEnsureAdminHash('Masukkan password administrator untuk mengaktifkan ulang resi CANCELLED.');
+      if (!adminHash) {
+        _clearResiScanInput();
         return false;
       }
 
-      _markPendingResiRemovedLocally(resi.id);
-      refreshResiPendingList({ renderModal: _isPendingListModalOpen() }).catch(() => {});
-      _resiToast('success', 'Resi CANCELLED sebelumnya dihapus. Melampirkan hasil scan ke form...', 3500);
+      let reopenData = null;
+      let reopenErr = null;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        if (typeof showLoading === 'function') {
+          loadingOpen = true;
+          showLoading('Mengaktifkan ulang resi...');
+        }
+        const out = await supabaseClient.rpc('reopen_cancelled_resi', {
+          p_admin_sha256: adminHash,
+          p_resi_log_id: resi.id,
+          p_reason: 'Aktifkan ulang dari scan resi kasir'
+        });
+        closeLookupLoading();
+        if (out.error) {
+          reopenErr = out.error;
+          break;
+        }
+        reopenData = out.data || {};
+        if (reopenData.ok === false && reopenData.reason === 'UNAUTHORIZED' && attempt === 0) {
+          _resiSaveAdminHash('');
+          adminHash = await _resiPromptAdminHash('Sesi admin perlu verifikasi ulang. Masukkan password administrator.');
+          if (!adminHash) {
+            _clearResiScanInput();
+            return false;
+          }
+          continue;
+        }
+        break;
+      }
 
-      return applyManualResiToForm({
-        platform: resi.platform || 'SHOPEE',
-        no_resi: resi.no_resi || cleanCode,
-        no_pesanan: resi.no_pesanan || ''
-      });
+      if (reopenErr) {
+        _resiToast('error', 'Gagal mengaktifkan ulang resi: ' + (reopenErr.message || String(reopenErr)), 5000);
+        return false;
+      }
+      if (!reopenData || reopenData.ok === false) {
+        const msg = reopenData?.message || reopenData?.reason || 'Resi tidak dapat diaktifkan ulang.';
+        if (window.Swal && typeof window.Swal.fire === 'function') {
+          await window.Swal.fire({ icon: 'warning', title: 'Tidak Dapat Diaktifkan Ulang', text: msg, confirmButtonColor: '#2563eb' });
+        } else {
+          _resiToast('error', msg, 5000);
+        }
+        _clearResiScanInput();
+        return false;
+      }
+
+      unmarkPendingResiLocally(resi.id);
+      refreshResiPendingList({ renderModal: _isPendingListModalOpen() }).catch(() => {});
+
+      const reloadCode = resi.no_resi || resi.no_pesanan || cleanCode;
+      if (typeof showLoading === 'function') {
+        loadingOpen = true;
+        showLoading('Memuat ulang data resi...');
+      }
+      const { data: reloaded, error: reloadErr } = await supabaseClient.rpc('lookup_pending_resi', { p_code: reloadCode });
+      if (reloadErr || !reloaded || !reloaded.found || !reloaded.is_pending) {
+        closeLookupLoading();
+        _resiToast('warning', 'Resi sudah diaktifkan ke PENDING_REVIEW. Silakan buka Daftar Pending atau scan ulang.', 4500);
+        _clearResiScanInput();
+        return false;
+      }
+
+      lookupData = reloaded;
+      resi = lookupData.resi || {};
+      _resiToast('success', 'Resi diaktifkan kembali ke PENDING_REVIEW. Memuat mapping item...', 3500);
     }
 
-    if (!data.is_pending || ['SAVED', 'PARTIAL_RETURN', 'RETURNED'].includes(String(resi.status || '').toUpperCase()) || resi.transaksi_id) {
+    if (!lookupData.is_pending || ['SAVED', 'PARTIAL_RETURN', 'RETURNED'].includes(String(resi.status || '').toUpperCase()) || resi.transaksi_id) {
+      closeLookupLoading();
       _clearResiScanInput();
-      if (window.Swal) {
+      if (window.Swal && typeof window.Swal.fire === 'function') {
         await window.Swal.fire({
           icon: 'warning',
           title: 'Resi Sudah Pernah Diinput',
@@ -967,7 +1097,7 @@ async function lookupAndPromptResi(rawCode) {
       if (typeof fetchPelanggan === 'function') await fetchPelanggan({ silent: true });
     }
 
-    _openResiConfirmModal(data);
+    _openResiConfirmModal(lookupData);
     return true;
   } catch (err) {
     console.error('[resi-pending] lookup error:', err);

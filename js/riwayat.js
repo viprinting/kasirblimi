@@ -3916,11 +3916,242 @@ async function _rw2RefreshAfterPaidDelete() {
   }
 }
 
-async function _rw2RunPaidDeleteModal(row, previewData) {
+/* RW2_HAPUS_RESI_V1 */
+const _RW2_ADMIN_HASH_KEY = 'kasirvip_admin_sha256';
+
+function _rw2ReadAdminHash() {
+  try { return String(sessionStorage.getItem(_RW2_ADMIN_HASH_KEY) || '').trim().toLowerCase(); } catch (_) { return ''; }
+}
+
+function _rw2SaveAdminHash(hash) {
+  try {
+    if (hash) sessionStorage.setItem(_RW2_ADMIN_HASH_KEY, String(hash).trim().toLowerCase());
+    else sessionStorage.removeItem(_RW2_ADMIN_HASH_KEY);
+  } catch (_) {}
+}
+
+async function _rw2Sha256(plainText) {
+  if (!window.crypto || !window.crypto.subtle) {
+    throw new Error('Browser tidak mendukung SHA-256 (gunakan HTTPS atau localhost).');
+  }
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(plainText || '')));
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function _rw2PromptAdminHash(msg) {
+  let plain = '';
+  if (window.Swal && typeof window.Swal.fire === 'function') {
+    const res = await window.Swal.fire({
+      title: 'Konfirmasi Password Admin',
+      text: msg || 'Masukkan password administrator untuk melanjutkan.',
+      input: 'password',
+      inputPlaceholder: 'Password administrator...',
+      showCancelButton: true,
+      confirmButtonText: 'Verifikasi',
+      cancelButtonText: 'Batal',
+      confirmButtonColor: '#2563eb',
+      inputValidator: (v) => (!v ? 'Password wajib diisi.' : undefined)
+    });
+    if (!res.isConfirmed) return null;
+    plain = String(res.value || '');
+  } else {
+    const p = window.prompt(msg || 'Masukkan password administrator:');
+    if (p === null || !p) return null;
+    plain = String(p);
+  }
+
+  let hash = '';
+  try {
+    hash = String(await _rw2Sha256(plain)).trim().toLowerCase();
+  } catch (err) {
+    if (typeof toast === 'function') toast('error', err.message || 'Gagal memproses hash password.', 4500);
+    return null;
+  }
+
+  const check = await supabaseClient.rpc('verify_admin_password', { p_password_sha256: hash });
+  if (check.error) {
+    if (typeof toast === 'function') toast('error', check.error.message || 'Gagal verifikasi admin.', 4500);
+    return null;
+  }
+  if (check.data !== true) {
+    if (typeof toast === 'function') toast('error', 'Password administrator salah.', 4000);
+    return null;
+  }
+  _rw2SaveAdminHash(hash);
+  return hash;
+}
+
+async function _rw2EnsureAdminHash(msg) {
+  const cached = _rw2ReadAdminHash();
+  if (cached) return cached;
+  return _rw2PromptAdminHash(msg);
+}
+
+function _rw2BuildResiOptionHtml(resiPreview, radioName) {
+  const rows = Array.isArray(resiPreview?.resi_rows) ? resiPreview.resi_rows : [];
+  if (!rows.length) return '';
+  const listHtml = rows.map((rr) => {
+    const label = [rr.platform || 'RESI', rr.no_pesanan || '-', rr.no_resi || '-'].map((v) => _rw2Esc(v)).join(' / ');
+    const cnt = Number(rr.item_count || 0);
+    return '<div class="text-[10px] font-mono text-blue-900 truncate">#' + _rw2Esc(rr.id) + ' - ' + label + (cnt > 0 ? ' (' + cnt + ' item)' : '') + '</div>';
+  }).join('');
+  return [
+    '<div class="p-2.5 rounded-xl bg-blue-50 border border-blue-200 space-y-2 text-left">',
+    '  <div>',
+    '    <div class="text-[11px] font-bold text-blue-900">Tautan Resi (' + rows.length + ' data)</div>',
+    '    ' + listHtml,
+    '  </div>',
+    '  <div class="space-y-1.5">',
+    '    <label class="flex items-start gap-2 p-2 rounded-lg bg-white border border-blue-200 cursor-pointer">',
+    '      <input type="radio" name="' + _rw2Esc(radioName) + '" value="PENDING_REVIEW" checked class="mt-0.5">',
+    '      <span><b class="text-slate-800">Kembalikan ke Antrean Pending (siap scan ulang)</b><span class="block text-[10px] text-slate-500">Mapping pelanggan &amp; item tetap tersimpan; petugas &amp; waktu packing di-reset.</span></span>',
+    '    </label>',
+    '    <label class="flex items-start gap-2 p-2 rounded-lg bg-white border border-slate-200 cursor-pointer">',
+    '      <input type="radio" name="' + _rw2Esc(radioName) + '" value="CANCELLED" class="mt-0.5">',
+    '      <span><b class="text-slate-800">Tandai CANCELLED (batal permanen)</b><span class="block text-[10px] text-slate-500">Tidak muncul di daftar Resi Pending.</span></span>',
+    '    </label>',
+    '  </div>',
+    '</div>'
+  ].join('\n');
+}
+
+function _rw2AfterResiRelease(resiIds, resiAction) {
+  const ids = Array.isArray(resiIds) ? resiIds : [];
+  if (resiAction === 'PENDING_REVIEW' && typeof window.unmarkPendingResiLocally === 'function') {
+    ids.forEach((id) => {
+      try { window.unmarkPendingResiLocally(id); } catch (_) {}
+    });
+  }
+  if (typeof window.refreshResiPendingList === 'function') {
+    window.refreshResiPendingList({ renderModal: false }).catch(() => {});
+  }
+}
+
+async function _rw2RunUnpaidResiDeleteModal(row, resiPreview) {
+  const trxId = String(row?.id || resiPreview?.id || '').trim();
+  if (!trxId) return;
+  let resiAction = 'PENDING_REVIEW';
+  let catatan = 'Tanpa Keterangan';
+
+  if (window.Swal && typeof window.Swal.fire === 'function') {
+    const html = [
+      '<div class="text-left space-y-3 text-xs">',
+      '  <div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900">',
+      '    <div class="font-bold">Transaksi ' + _rw2Esc(trxId) + ' terhubung ke resi_import_log</div>',
+      '    <div class="text-[11px] mt-0.5">Transaksi akan ditandai <b>DIHAPUS</b> (stok &amp; piutang/utang disesuaikan) dan tautan resi akan dilepas sesuai pilihan di bawah.</div>',
+      '  </div>',
+      '  ' + _rw2BuildResiOptionHtml(resiPreview, 'rw2-unpaid-resi-action'),
+      '  <div class="space-y-1">',
+      '    <label class="block text-[11px] font-semibold text-slate-700">Alasan Penghapusan</label>',
+      '    <input id="rw2-unpaid-resi-note" type="text" maxlength="200" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs" placeholder="Contoh: salah input / ganti pelanggan / batal order">',
+      '  </div>',
+      '</div>'
+    ].join('\n');
+
+    const res = await window.Swal.fire({
+      title: 'Hapus Transaksi Ber-Resi',
+      html,
+      width: 490,
+      showCancelButton: true,
+      confirmButtonText: 'Proses & Hapus',
+      cancelButtonText: 'Batal',
+      confirmButtonColor: '#e11d48',
+      preConfirm: () => {
+        const popup = window.Swal.getPopup();
+        const act = popup.querySelector('input[name="rw2-unpaid-resi-action"]:checked')?.value || 'PENDING_REVIEW';
+        const note = String(popup.querySelector('#rw2-unpaid-resi-note')?.value || '').trim() || 'Tanpa Keterangan';
+        return { act, note };
+      }
+    });
+    if (!res.isConfirmed || !res.value) return;
+    resiAction = res.value.act;
+    catatan = res.value.note;
+  } else {
+    const ok = window.confirm('Hapus transaksi ber-resi ' + trxId + '? Resi akan dikembalikan ke PENDING_REVIEW agar bisa discan ulang.');
+    if (!ok) return;
+    const ans = window.prompt('Alasan penghapusan (opsional):', '');
+    if (ans === null) return;
+    catatan = String(ans || '').trim() || 'Tanpa Keterangan';
+  }
+
+  let adminHash = await _rw2EnsureAdminHash('Masukkan password administrator untuk menghapus transaksi ber-resi.');
+  if (!adminHash) return;
+
+  let data = null;
+  let rpcErr = null;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (typeof showLoading === 'function') showLoading('Menghapus transaksi & memperbarui resi...');
+    try {
+      const out = await supabaseClient.rpc('hapus_transaksi_dengan_resi', {
+        p_admin_sha256: adminHash,
+        p_id: trxId,
+        p_catatan: catatan,
+        p_resi_action: resiAction,
+        p_paid_mode: null,
+        p_kelebihan_mode: 'DEPOSIT',
+        p_metode_refund: null,
+        p_metode_dp_asal: null,
+        p_kembalikan_stok: true,
+        p_wajib_kosong_piutang: true
+      });
+      data = out?.data || null;
+      rpcErr = out?.error || null;
+    } catch (e) {
+      rpcErr = e;
+    } finally {
+      if (typeof hideLoading === 'function') hideLoading();
+    }
+
+    if (rpcErr && /UNAUTHORIZED/i.test(String(rpcErr.message || rpcErr)) && attempt === 0) {
+      _rw2SaveAdminHash('');
+      adminHash = await _rw2PromptAdminHash('Sesi admin perlu verifikasi ulang. Masukkan password administrator.');
+      if (!adminHash) return;
+      rpcErr = null;
+      continue;
+    }
+    break;
+  }
+
+  if (rpcErr || (data && data.success === false)) {
+    const msg = String(rpcErr?.message || data?.error || rpcErr || 'Gagal menghapus transaksi ber-resi.');
+    if (/PENJUALAN_SUDAH_TERBAYAR/i.test(msg)) {
+      let paidPrev = { nama_pelanggan: row?.subjek || '', metode_dp_asal: row?.metode || '' };
+      try {
+        const { data: pp } = await supabaseClient.rpc('preview_hapus_penjualan_terbayar', { p_id: trxId });
+        if (pp && pp.success) paidPrev = pp;
+      } catch (_) {}
+      await _rw2RunPaidDeleteModal(row, paidPrev, resiPreview);
+      return;
+    }
+    if (typeof toast === 'function') toast('error', msg, 5000);
+    return;
+  }
+
+  const releasedIds = Array.isArray(data?.resi_ids)
+    ? data.resi_ids
+    : (Array.isArray(resiPreview?.resi_rows) ? resiPreview.resi_rows.map((x) => x.id) : []);
+  const finalAction = data?.resi_action || resiAction;
+  _rw2AfterResiRelease(releasedIds, finalAction);
+  await _rw2RefreshAfterPaidDelete();
+
+  const resiLabel = releasedIds.length ? ('Resi #' + releasedIds.join(', #')) : 'Resi terkait';
+  const statusText = finalAction === 'PENDING_REVIEW'
+    ? resiLabel + ' kembali ke PENDING_REVIEW (siap scan ulang).'
+    : resiLabel + ' ditandai CANCELLED.';
+  if (window.Swal && typeof window.Swal.fire === 'function') {
+    await window.Swal.fire({ icon: 'success', title: 'Transaksi Ber-Resi Dihapus', text: statusText });
+  } else if (typeof toast === 'function') {
+    toast('success', statusText, 4500);
+  }
+}
+
+async function _rw2RunPaidDeleteModal(row, previewData, resiPreview = null) {
   if (!window.Swal || typeof window.Swal.fire !== 'function') {
     throw new Error('SweetAlert2 tidak tersedia untuk dialog penghapusan transaksi terbayar.');
   }
   const trxId = String(row?.id || previewData?.id || '').trim();
+  const hasResi = Boolean(resiPreview && resiPreview.has_resi && Array.isArray(resiPreview.resi_rows) && resiPreview.resi_rows.length > 0);
+  const resiOptionHtml = hasResi ? _rw2BuildResiOptionHtml(resiPreview, 'rw2-del-resi-action') : '';
   const prev = previewData || {};
   const namaPelanggan = String(prev.nama_pelanggan || row?.subjek || 'Pelanggan').trim();
   const totalTerbayar = Math.max(0, Number(prev.total_uang_terbayar || 0));
@@ -3984,6 +4215,7 @@ async function _rw2RunPaidDeleteModal(row, previewData) {
       `    <select id="rw2-del-metode-dp" class="w-full px-2.5 py-1.5 rounded-lg border border-rose-300 text-xs">${methodOptionsHtml}</select>`,
       '  </div>'
     ].join('\n') : '',
+    resiOptionHtml,
     '  <label class="flex items-center gap-2 text-[11px] text-slate-700 pt-1">',
     '    <input type="checkbox" id="rw2-del-restock" checked>',
     '    <span>Kembalikan stok barang ke gudang/toko</span>',
@@ -3996,7 +4228,7 @@ async function _rw2RunPaidDeleteModal(row, previewData) {
   ].join('\n');
 
   const res = await window.Swal.fire({
-    title: 'Hapus Transaksi Terbayar',
+    title: hasResi ? 'Hapus Transaksi Terbayar (Ber-Resi)' : 'Hapus Transaksi Terbayar',
     html,
     width: 490,
     showCancelButton: true,
@@ -4024,40 +4256,79 @@ async function _rw2RunPaidDeleteModal(row, previewData) {
       const mode = popup.querySelector('input[name="rw2-del-mode"]:checked')?.value || defaultMode;
       const kelebihanMode = popup.querySelector('#rw2-del-surplus')?.value || 'DEPOSIT';
       const metodeRefund = popup.querySelector('#rw2-del-metode-refund')?.value || null;
-      const metodeDpAsal = popup.querySelector('#rw2-del-metode-dp')?.value || (metodeDpAsal || null);
+      const metodeDpInput = popup.querySelector('#rw2-del-metode-dp')?.value || metodeDpAsal || null;
       const kembalikanStok = Boolean(popup.querySelector('#rw2-del-restock')?.checked);
       const catatan = String(popup.querySelector('#rw2-del-note')?.value || '').trim() || 'Batal transaksi terbayar';
+      const resiAction = hasResi
+        ? (popup.querySelector('input[name="rw2-del-resi-action"]:checked')?.value || 'PENDING_REVIEW')
+        : null;
       if (mode !== 'ITERUSKAN_PIUTANG' && sisaPiutangLain > 0) {
         window.Swal.showValidationMessage(`Pelanggan masih memiliki sisa piutang ${_rw2Rp(sisaPiutangLain)}. Pilih Opsi 1.`);
         return false;
       }
-      return { mode, kelebihanMode, metodeRefund, metodeDpAsal, kembalikanStok, catatan };
+      return { mode, kelebihanMode, metodeRefund, metodeDpAsal: metodeDpInput, kembalikanStok, catatan, resiAction };
     }
   });
 
   if (!res.isConfirmed || !res.value) return;
   const v = res.value;
 
-  if (typeof showLoading === 'function') showLoading('Memproses pembatalan transaksi terbayar...');
   let data = null;
   let rpcErr = null;
-  try {
-    const out = await supabaseClient.rpc('hapus_penjualan_terbayar', {
-      p_id: trxId,
-      p_catatan: v.catatan,
-      p_mode: v.mode,
-      p_kelebihan_mode: v.kelebihanMode,
-      p_metode_refund: v.metodeRefund,
-      p_metode_dp_asal: v.metodeDpAsal,
-      p_kembalikan_stok: v.kembalikanStok,
-      p_wajib_kosong_piutang: true,
-    });
-    data = out?.data || null;
-    rpcErr = out?.error || null;
-  } catch (e) {
-    rpcErr = e;
-  } finally {
-    if (typeof hideLoading === 'function') hideLoading();
+  if (hasResi) {
+    let adminHash = await _rw2EnsureAdminHash('Masukkan password administrator untuk menghapus transaksi terbayar ber-resi.');
+    if (!adminHash) return;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (typeof showLoading === 'function') showLoading('Memproses pembatalan transaksi ber-resi...');
+      try {
+        const out = await supabaseClient.rpc('hapus_transaksi_dengan_resi', {
+          p_admin_sha256: adminHash,
+          p_id: trxId,
+          p_catatan: v.catatan,
+          p_resi_action: v.resiAction || 'PENDING_REVIEW',
+          p_paid_mode: v.mode,
+          p_kelebihan_mode: v.kelebihanMode,
+          p_metode_refund: v.metodeRefund,
+          p_metode_dp_asal: v.metodeDpAsal,
+          p_kembalikan_stok: v.kembalikanStok,
+          p_wajib_kosong_piutang: true,
+        });
+        data = out?.data || null;
+        rpcErr = out?.error || null;
+      } catch (e) {
+        rpcErr = e;
+      } finally {
+        if (typeof hideLoading === 'function') hideLoading();
+      }
+      if (rpcErr && /UNAUTHORIZED/i.test(String(rpcErr.message || rpcErr)) && attempt === 0) {
+        _rw2SaveAdminHash('');
+        adminHash = await _rw2PromptAdminHash('Sesi admin perlu verifikasi ulang. Masukkan password administrator.');
+        if (!adminHash) return;
+        rpcErr = null;
+        continue;
+      }
+      break;
+    }
+  } else {
+    if (typeof showLoading === 'function') showLoading('Memproses pembatalan transaksi terbayar...');
+    try {
+      const out = await supabaseClient.rpc('hapus_penjualan_terbayar', {
+        p_id: trxId,
+        p_catatan: v.catatan,
+        p_mode: v.mode,
+        p_kelebihan_mode: v.kelebihanMode,
+        p_metode_refund: v.metodeRefund,
+        p_metode_dp_asal: v.metodeDpAsal,
+        p_kembalikan_stok: v.kembalikanStok,
+        p_wajib_kosong_piutang: true,
+      });
+      data = out?.data || null;
+      rpcErr = out?.error || null;
+    } catch (e) {
+      rpcErr = e;
+    } finally {
+      if (typeof hideLoading === 'function') hideLoading();
+    }
   }
 
   if (rpcErr || (data && data.success === false)) {
@@ -4066,12 +4337,25 @@ async function _rw2RunPaidDeleteModal(row, previewData) {
     return;
   }
 
+  if (hasResi) {
+    const releasedIds = Array.isArray(data?.resi_ids)
+      ? data.resi_ids
+      : resiPreview.resi_rows.map((x) => x.id);
+    _rw2AfterResiRelease(releasedIds, data?.resi_action || v.resiAction || 'PENDING_REVIEW');
+  }
+
   await _rw2RefreshAfterPaidDelete();
 
-  const parts = [`Terbayar: ${_rw2Rp(data?.total_uang_terbayar || totalTerbayar)}`];
-  if (Number(data?.nominal_ke_piutang || 0) > 0) parts.push(`Ke Piutang: ${_rw2Rp(data.nominal_ke_piutang)}`);
-  if (Number(data?.nominal_ke_deposit || 0) > 0) parts.push(`Deposit: ${_rw2Rp(data.nominal_ke_deposit)}`);
-  if (Number(data?.nominal_refund || 0) > 0) parts.push(`Refund: ${_rw2Rp(data.nominal_refund)}`);
+  const paidSum = data?.paid_result || data || {};
+  const parts = [`Terbayar: ${_rw2Rp(paidSum?.total_uang_terbayar || totalTerbayar)}`];
+  if (Number(paidSum?.nominal_ke_piutang || 0) > 0) parts.push(`Ke Piutang: ${_rw2Rp(paidSum.nominal_ke_piutang)}`);
+  if (Number(paidSum?.nominal_ke_deposit || 0) > 0) parts.push(`Deposit: ${_rw2Rp(paidSum.nominal_ke_deposit)}`);
+  if (Number(paidSum?.nominal_refund || 0) > 0) parts.push(`Refund: ${_rw2Rp(paidSum.nominal_refund)}`);
+  if (hasResi) {
+    const releasedIds = Array.isArray(data?.resi_ids) ? data.resi_ids : resiPreview.resi_rows.map((x) => x.id);
+    const resiLabel = releasedIds.length ? ('Resi #' + releasedIds.join(', #')) : 'Resi terkait';
+    parts.push(`${resiLabel} -> ${data?.resi_action || v.resiAction || 'PENDING_REVIEW'}`);
+  }
 
   if (window.Swal && typeof window.Swal.fire === 'function') {
     await window.Swal.fire({ icon: 'success', title: 'Transaksi Dibatalkan', text: parts.join(' • ') });
@@ -4235,11 +4519,43 @@ async function deleteTransactionSoft(idx) {
     if (typeof toast === 'function') toast('warning', 'Transaksi ini sudah berstatus DIHAPUS.');
     return;
   }
+  if (typeof supabaseClient.rpc === 'function') {
+    try {
+      const { data: rp, error: rpErr } = await supabaseClient.rpc('preview_hapus_transaksi_resi', { p_id: r.id });
+      if (!rpErr && rp && rp.success) {
+        if (rp.is_deleted) {
+          if (typeof toast === 'function') toast('warning', 'Transaksi ini sudah berstatus DIHAPUS.');
+          return;
+        }
+        if (rp.has_blocking_return) {
+          const retMsg = 'Transaksi ' + r.id + ' memiliki ' + (rp.return_count || 1) + ' data retur di resi_return_log yang masih aktif/terkait. Sesuaikan alur retur terlebih dahulu.';
+          if (window.Swal && typeof window.Swal.fire === 'function') {
+            await window.Swal.fire({ title: 'Tidak bisa dihapus langsung', text: retMsg, icon: 'warning', confirmButtonText: 'Mengerti' });
+          } else if (typeof toast === 'function') {
+            toast('warning', retMsg, 5000);
+          }
+          return;
+        }
+        if (katUpper === 'PENJUALAN' && rp.is_paid) {
+          await _rw2RunPaidDeleteModal(r, rp.paid_preview || {}, rp.has_resi ? rp : null);
+          return;
+        }
+        if (rp.has_resi) {
+          await _rw2RunUnpaidResiDeleteModal(r, rp);
+          return;
+        }
+      } else if (rpErr) {
+        console.warn('[riwayat] preview_hapus_transaksi_resi gagal, fallback alur lama:', rpErr.message || rpErr);
+      }
+    } catch (e) {
+      console.warn('[riwayat] preview_hapus_transaksi_resi exception, fallback alur lama:', e);
+    }
+  }
   if (katUpper === 'PENJUALAN' && typeof supabaseClient.rpc === 'function') {
     try {
       const { data: prev, error: prevErr } = await supabaseClient.rpc('preview_hapus_penjualan_terbayar', { p_id: r.id });
       if (!prevErr && prev && prev.success && prev.is_paid) {
-        await _rw2RunPaidDeleteModal(r, prev);
+        await _rw2RunPaidDeleteModal(r, prev, null);
         return;
       }
     } catch (_) {}
