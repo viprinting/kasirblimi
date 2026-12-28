@@ -2700,6 +2700,60 @@ function _rxLoadLogoImageCached(url, timeoutMs = 1200) {
 async function _rxPreloadImageCors(url, timeoutMs = 1200) {
   return Boolean(await _rxLoadLogoImageCached(url, timeoutMs));
 }
+function _rxGetNotaPaymentLabel(namaDb, trx = null) {
+  const rawName = String(namaDb || '').trim();
+  if (!rawName || rawName === '-') return '-';
+
+  const rawLower = rawName.toLowerCase();
+  const bankRe = /\b(rekening|rek|bank|transfer|tf|bca|bri|bni|mandiri|bsi|btn|cimb|danamon|permata|maybank|seabank|jago|jenius|neobank|blu|livin|brimo|wondr|qris|shopee|tokopedia|tiktok|lazada|blibli|marketplace|e-?wallet|ewallet|ovo|dana|gopay|linkaja|shopeepay|virtual\s*account|va|debit|kredit|edc|giro|non[\s-]*tunai|cashless)\b/i;
+  const cashRe = /\b(cash|tunai|kas|kasir|bendahara|cod|laci|uang\s*muka)\b/i;
+
+  const sources = [];
+  if (typeof appConfig !== 'undefined' && Array.isArray(appConfig?.metodePembayaran)) {
+    sources.push(...appConfig.metodePembayaran);
+  }
+  if (typeof metodePembayaranList !== 'undefined' && Array.isArray(metodePembayaranList)) {
+    sources.push(...metodePembayaranList);
+  }
+  if (typeof getPaymentMethods === 'function') {
+    const fromFn = getPaymentMethods({ includeInactive: true, includeBendahara: true });
+    if (Array.isArray(fromFn)) sources.push(...fromFn);
+  }
+
+  const norm = (v) => String(v || '').trim().toLowerCase();
+  const found =
+    sources.find((m) => m && norm(m.nama_db) === rawLower) ||
+    sources.find((m) => m && (norm(m.label_tampil) === rawLower || norm(m.label_filter) === rawLower || norm(m.label_singkat) === rawLower));
+
+  if (found) {
+    const tipe = norm(found.tipe);
+    const saldoKey = norm(found.saldo_field_key);
+    const combined = [found.nama_db, found.label_tampil, found.label_filter, rawName].join(' ').toLowerCase();
+
+    const bankTypes = ['bank', 'transfer', 'rekening', 'qris', 'ewallet', 'e-wallet', 'marketplace', 'virtual_account'];
+    if (bankTypes.includes(tipe) || /^(bank|rek|rekening|qris|marketplace|shopee)/i.test(saldoKey) || bankRe.test(combined)) {
+      return 'Rekening';
+    }
+    if (found.is_bendahara || tipe === 'bendahara' || saldoKey === 'bendahara' || tipe === 'cash' || tipe === 'tunai' || cashRe.test(combined)) {
+      return 'Cash';
+    }
+  }
+
+  if (bankRe.test(rawName)) return 'Rekening';
+
+  const shopList = [];
+  const trxShop = (trx && typeof _rxResolveShopForTrx === 'function') ? _rxResolveShopForTrx(trx) : null;
+  if (trxShop) shopList.push(trxShop);
+  if (typeof appConfig !== 'undefined' && Array.isArray(appConfig?.toko)) shopList.push(...appConfig.toko);
+  if (typeof tokoList !== 'undefined' && Array.isArray(tokoList)) shopList.push(...tokoList);
+
+  const isKnownCashLabel = shopList.some((s) => s && (norm(s.default_cash_metode) === rawLower || norm(s.label_cash_saldo) === rawLower));
+  if (isKnownCashLabel || /^[a-z0-9]{1,3}:$/i.test(rawName) || cashRe.test(rawName)) {
+    return 'Cash';
+  }
+
+  return '-';
+}
 function generateNotaHTML(trx, options = {}) {
   const shop = _rxResolveShopForTrx(trx);
   const cfg = _rxGetNotaConfig(shop);
@@ -2723,7 +2777,7 @@ function generateNotaHTML(trx, options = {}) {
   const total = Math.max(0, Number(detail?.total ?? (subtotal - diskon)));
   const sisa = Math.max(0, Number(detail?.sisa ?? (total - dibayar)));
   const isLunas = sisa <= 0;
-  const metodeLabel = _rxGetMethodLabel(trx?.metode, false);
+  const metodeLabel = _rxGetNotaPaymentLabel(trx?.metode, trx);
   const useLogo = Boolean(options.allowLogo !== false && cfg.tampilkanLogo && cfg.logoUrl);
 
   const logoBlock = useLogo
@@ -2909,7 +2963,7 @@ function _rxDrawNotaCanvas2D(trx, cfg, logoImg) {
   const total = Math.max(0, Number(detail?.total ?? (subtotal - diskon)));
   const sisa = Math.max(0, Number(detail?.sisa ?? (total - dibayar)));
   const isLunas = sisa <= 0;
-  const metodeLabel = _rxGetMethodLabel(trx?.metode, false);
+  const metodeLabel = _rxGetNotaPaymentLabel(trx?.metode, trx);
 
   const contactLines = [];
   if (cfg.tampilkanAlamat && cfg.alamat) contactLines.push(cfg.alamat);
