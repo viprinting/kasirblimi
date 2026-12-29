@@ -16,7 +16,17 @@ const _admState = {
   pelangganSearchTimer: null,
   isSaving: false,
   editStokRow: null,
-  editPelangganRow: null
+  editPelangganRow: null,
+  activeStokSubTab: 'katalog',
+  adjustStokRow: null,
+  adjLogs: [],
+  adjLogsLoaded: false,
+  adjLogsLoading: false,
+  adjLogsError: '',
+  adjSearch: '',
+  adjModeFilter: '',
+  adjSearchTimer: null,
+  adjPetugasLast: ''
 };
 
 function _admEsc(v) {
@@ -320,8 +330,10 @@ function renderKelolaStok(targetId = 'menu-container', errorMsg = '') {
                 ? `    <div class="text-right"><p class="text-[9px] font-bold uppercase text-slate-400">Modal</p><p class="font-mono font-bold text-slate-500">${_admEsc(_admRp(hModal, false))}</p></div>`
                 : '',
               '  </div>',
+              `  <p class="text-[9px] font-mono text-slate-400">M: ${Number(r.masuk || 0).toLocaleString('id-ID')} \u2022 P: ${Number(r.penyesuaian || 0) >= 0 ? '+' : ''}${Number(r.penyesuaian || 0).toLocaleString('id-ID')} \u2022 K: ${Number(r.keluar || 0).toLocaleString('id-ID')}</p>`,
               tokoChipsHtml,
               '  <div class="flex justify-end gap-1.5 pt-1">',
+              `    <button type="button" onclick="_admOpenPenyesuaianStok('${_admJsArg(keyId)}')" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold"><i data-lucide="sliders-horizontal" class="w-3 h-3"></i><span>Sesuaikan</span></button>`,
               `    <button type="button" onclick="_admOpenEditStok('${_admJsArg(keyId)}')" class="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-700 text-white text-[11px] font-bold"><i data-lucide="pencil" class="w-3 h-3"></i><span>Edit</span></button>`,
               '  </div>',
               '</div>'
@@ -337,22 +349,31 @@ function renderKelolaStok(targetId = 'menu-container', errorMsg = '') {
     `      <p class="text-xs text-slate-500 mt-0.5">${_admState.stokRows.length} item katalog • ${shops.length} cabang aktif</p>`,
     '    </div>',
     '    <div class="flex flex-wrap items-center gap-2">',
+    '      <button type="button" onclick="_admOpenPenyesuaianStok(null)" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-teal-600 hover:bg-teal-700 text-white text-xs font-black shadow-sm active:scale-95 transition-all"><i data-lucide="sliders-horizontal" class="w-4 h-4"></i><span>Penyesuaian Stok</span></button>',
     '      <button type="button" onclick="openModalTambahBarang()" class="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black shadow-sm active:scale-95 transition-all"><i data-lucide="plus" class="w-4 h-4"></i><span>Barang Baru</span></button>',
     '      <button type="button" onclick="_admOpenCascadeKategoriModal()" class="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-bold"><i data-lucide="git-branch" class="w-3.5 h-3.5"></i><span>Ganti Kategori Massal</span></button>',
-    '      <button type="button" onclick="fetchKelolaStok()" class="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200" title="Segarkan"><i data-lucide="refresh-cw" class="w-4 h-4"></i></button>',
+    `      <button type="button" onclick="${_admState.activeStokSubTab === 'riwayat' ? 'fetchRiwayatPenyesuaian({ force: true })' : 'fetchKelolaStok()'}" class="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 border border-slate-200" title="Segarkan"><i data-lucide="refresh-cw" class="w-4 h-4"></i></button>`,
     '    </div>',
     '  </div>',
-    '  <div class="modern-card p-3 flex flex-col sm:flex-row gap-2">',
-    '    <div class="relative flex-1 min-w-0">',
-    '      <i data-lucide="search" class="absolute left-3 top-2.5 w-4 h-4 text-slate-400"></i>',
-    `      <input type="text" id="adm-stok-search" value="${_admAttr(_admState.stokSearch)}" oninput="_admOnStokSearch(this.value)" placeholder="Cari nama barang, kategori, kode toko..." class="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm outline-none focus:ring-2 focus:ring-indigo-400">`,
-    '    </div>',
-    '    <select onchange="_admState.stokKategoriFilter = this.value; renderKelolaStok()" class="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none">',
-    '      <option value="">Semua Kategori</option>',
-    categories.map((k) => `<option value="${_admAttr(k)}" ${fKat === k ? 'selected' : ''}>${_admEsc(k)}</option>`).join('\n'),
-    '    </select>',
+    '  <div class="flex gap-2 p-1 rounded-2xl bg-slate-100 border border-slate-200/80 w-full sm:w-fit">',
+    `    <button type="button" onclick="_admSwitchStokSubTab('katalog')" class="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-black transition-all ${_admState.activeStokSubTab !== 'riwayat' ? 'bg-white text-indigo-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}"><i data-lucide="package" class="w-3.5 h-3.5"></i><span>Katalog Barang (${_admState.stokRows.length})</span></button>`,
+    `    <button type="button" onclick="_admSwitchStokSubTab('riwayat')" class="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl text-xs font-black transition-all ${_admState.activeStokSubTab === 'riwayat' ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-500 hover:text-slate-800'}"><i data-lucide="history" class="w-3.5 h-3.5"></i><span>Riwayat Penyesuaian${_admState.adjLogsLoaded ? ' (' + _admState.adjLogs.length + ')' : ''}</span></button>`,
     '  </div>',
-    listHtml,
+    _admState.activeStokSubTab === 'riwayat'
+      ? _admRenderRiwayatPenyesuaianHtml()
+      : [
+          '  <div class="modern-card p-3 flex flex-col sm:flex-row gap-2">',
+          '    <div class="relative flex-1 min-w-0">',
+          '      <i data-lucide="search" class="absolute left-3 top-2.5 w-4 h-4 text-slate-400"></i>',
+          `      <input type="text" id="adm-stok-search" value="${_admAttr(_admState.stokSearch)}" oninput="_admOnStokSearch(this.value)" placeholder="Cari nama barang, kategori, kode toko..." class="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm outline-none focus:ring-2 focus:ring-indigo-400">`,
+          '    </div>',
+          '    <select onchange="_admState.stokKategoriFilter = this.value; renderKelolaStok()" class="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none">',
+          '      <option value="">Semua Kategori</option>',
+          categories.map((k) => `<option value="${_admAttr(k)}" ${fKat === k ? 'selected' : ''}>${_admEsc(k)}</option>`).join('\n'),
+          '    </select>',
+          '  </div>',
+          listHtml
+        ].join('\n'),
     '</div>'
   ].join('\n');
 
@@ -495,8 +516,8 @@ function _admOpenEditStok(keyId) {
     `    <datalist id="adm-kat-list">${categories.map((k) => `<option value="${_admAttr(k)}"></option>`).join('')}</datalist>`,
     '  </div>',
     '  <div>',
-    `    <label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Sisa Stok</label><input type="number" id="es-stok" step="any" value="${stokQty !== null ? stokQty : ''}" placeholder="Belum diset" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold outline-none focus:ring-2 focus:ring-indigo-500">`,
-    `    <p class="text-[9px] text-slate-400 mt-0.5">Masuk: ${Number(row.masuk || 0).toLocaleString('id-ID')} • Keluar: ${Number(row.keluar || 0).toLocaleString('id-ID')}</p>`,
+    `    <label class="flex items-center gap-1 text-[10px] font-extrabold uppercase text-slate-500 mb-1"><i data-lucide="lock" class="w-3 h-3 text-slate-400"></i><span>Sisa Stok (Terkunci)</span></label><div class="w-full px-3 py-2 bg-slate-100 border border-slate-200 rounded-xl text-xs font-mono font-black text-slate-600 flex items-center justify-between gap-2 select-none cursor-not-allowed"><span>${stokQty !== null ? stokQty.toLocaleString('id-ID') : '0'}</span><span class="text-[9px] font-sans font-bold px-1.5 py-0.5 rounded bg-slate-200/80 text-slate-500">Hanya Baca</span></div>`,
+    `    <p class="text-[9px] text-slate-400 mt-0.5 font-mono">Masuk: ${Number(row.masuk || 0).toLocaleString('id-ID')} \u2022 Peny: ${Number(row.penyesuaian || 0) >= 0 ? '+' : ''}${Number(row.penyesuaian || 0).toLocaleString('id-ID')} \u2022 Keluar: ${Number(row.keluar || 0).toLocaleString('id-ID')}</p>`,
     '  </div>',
     '</div>',
     `<div class="grid ${isAdmin ? 'grid-cols-3' : 'grid-cols-2'} gap-2">`,
@@ -506,7 +527,10 @@ function _admOpenEditStok(keyId) {
       ? `  <div><label class="block text-[10px] font-extrabold uppercase text-slate-500 mb-1">Modal / Beli</label><input type="text" inputmode="numeric" id="es-harga-modal" value="${_admAttr(_admFormatNum(row.harga_beli_terbaru))}" oninput="_admMask(this)" placeholder="0" class="w-full px-2.5 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-mono font-bold text-right outline-none"></div>`
       : '',
     '</div>',
-    '<p class="text-[10px] text-slate-400 -mt-1.5">Kosongkan Sisa Stok bila tidak ingin mengubah nilai stok saat ini.</p>',
+    '<div class="flex items-center justify-between gap-2 px-3 py-2 rounded-xl bg-teal-50/80 border border-teal-200/80 -mt-1">',
+    '  <p class="text-[10px] text-teal-800 leading-snug">Sisa stok tidak bisa diedit di sini. Gunakan <b>Penyesuaian Stok</b> agar tercatat otomatis di riwayat.</p>',
+    `  <button type="button" onclick="_admOpenPenyesuaianStok('${_admJsArg(keyId)}')" class="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[10px] font-black"><i data-lucide="sliders-horizontal" class="w-3 h-3"></i><span>Sesuaikan</span></button>`,
+    '</div>',
     _admBuildTokoPriceEditorHtml('es-toko-prices', tokoMap)
   ].join('\n');
   document.getElementById('adm-modal-footer').innerHTML = [
@@ -547,16 +571,7 @@ async function _admSaveEditStok() {
     if (modalEl) updates.harga_beli_terbaru = Math.max(0, _admUnmask(modalEl.value || 0));
   }
 
-  const rawStok = String(document.getElementById('es-stok')?.value ?? '').trim();
-  if (rawStok !== '') {
-    const parsedStok = Number(rawStok);
-    if (!Number.isFinite(parsedStok)) {
-      _admToast('warning', 'Nilai sisa stok tidak valid.');
-      return false;
-    }
-    updates.sisa_stok = parsedStok;
-  }
-
+  // Sisa stok dikunci pada modal Edit Barang & Harga; perubahan wajib lewat RPC sesuaikan_stok.
   _admState.isSaving = true;
   if (typeof showLoading === 'function') showLoading('Memperbarui data stok...');
   try {
@@ -577,6 +592,495 @@ async function _admSaveEditStok() {
     if (typeof hideLoading === 'function') hideLoading();
   }
 }
+// ============================================================================
+// PENYESUAIAN STOK (MODE SET_FISIK -> RPC public.sesuaikan_stok + LOG AUDIT)
+// ============================================================================
+function _admFmtQty(n) {
+  const num = Number(n ?? 0);
+  if (!Number.isFinite(num)) return '0';
+  return num.toLocaleString('id-ID', { maximumFractionDigits: 4 });
+}
+function _admFmtSignedQty(n) {
+  const num = Number(n ?? 0);
+  if (!Number.isFinite(num)) return '0';
+  const absStr = Math.abs(num).toLocaleString('id-ID', { maximumFractionDigits: 4 });
+  if (num > 0) return '+' + absStr;
+  if (num < 0) return '-' + absStr;
+  return '0';
+}
+function _admRoundQty(n) {
+  const num = Number(n ?? 0);
+  if (!Number.isFinite(num)) return 0;
+  return Number(num.toFixed(4));
+}
+function _admFormatWaktuWita(iso) {
+  if (!iso) return '-';
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return String(iso);
+    const parts = new Intl.DateTimeFormat('en-GB', {
+      timeZone: 'Asia/Makassar',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hour12: false
+    }).formatToParts(d);
+    const m = {};
+    parts.forEach((p) => { m[p.type] = p.value; });
+    return `${m.day}/${m.month}/${m.year} ${m.hour}:${m.minute}:${m.second}`;
+  } catch (_) {
+    return String(iso);
+  }
+}
+function _admGetDefaultPetugas() {
+  try {
+    const saved = localStorage.getItem('kasir_adj_petugas');
+    if (saved && saved.trim()) return saved.trim();
+  } catch (_) {}
+  if (_admState.adjPetugasLast) return _admState.adjPetugasLast;
+  const shop = (typeof activeShopConfig !== 'undefined') ? activeShopConfig : null;
+  if (shop && shop.nama) return String(shop.nama).trim();
+  return _admIsAdmin() ? 'ADMIN' : '';
+}
+function _admGetRowBreakdown(row) {
+  const masuk = Number(row?.masuk ?? 0) || 0;
+  const keluar = Number(row?.keluar ?? 0) || 0;
+  const penyesuaian = Number(row?.penyesuaian ?? 0) || 0;
+  const rawSisa = _admGetStokQty(row);
+  const sisa = (rawSisa !== null && Number.isFinite(rawSisa)) ? rawSisa : _admRoundQty(masuk + penyesuaian - keluar);
+  return { masuk, keluar, penyesuaian, sisa };
+}
+function _admSwitchStokSubTab(tab) {
+  const target = (tab === 'riwayat') ? 'riwayat' : 'katalog';
+  _admState.activeStokSubTab = target;
+  renderKelolaStok();
+  if (target === 'riwayat' && !_admState.adjLogsLoaded && !_admState.adjLogsLoading) {
+    fetchRiwayatPenyesuaian({ render: true });
+  }
+}
+function _admOnAdjSearch(val) {
+  _admState.adjSearch = String(val || '');
+  clearTimeout(_admState.adjSearchTimer);
+  _admState.adjSearchTimer = setTimeout(() => {
+    renderKelolaStok();
+    const el = document.getElementById('adm-adj-search');
+    if (el) {
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    }
+  }, 180);
+}
+async function fetchRiwayatPenyesuaian(options = {}) {
+  if (!supabaseClient) return _admState.adjLogs;
+  if (_admState.adjLogsLoading) return _admState.adjLogs;
+  const shouldRender = options.render !== false;
+  if (options.force) _admState.adjLogsError = '';
+  _admState.adjLogsLoading = true;
+  if (shouldRender && _admState.activeStokSubTab === 'riwayat' && document.getElementById('section-kelola-stok')) {
+    renderKelolaStok();
+  }
+  try {
+    const { data, error } = await supabaseClient
+      .from('stok_penyesuaian_log')
+      .select('*')
+      .order('created_at', { ascending: false })
+      .limit(500);
+    if (error) throw error;
+    _admState.adjLogs = Array.isArray(data) ? data : [];
+    _admState.adjLogsLoaded = true;
+    _admState.adjLogsError = '';
+    return _admState.adjLogs;
+  } catch (err) {
+    const msg = String(err?.message || err || 'Gagal memuat riwayat penyesuaian.');
+    if (/stok_penyesuaian_log|does not exist|schema cache/i.test(msg)) {
+      _admState.adjLogsError = "Tabel public.stok_penyesuaian_log belum tersedia. Jalankan skrip migrasi penyesuaian stok di Supabase SQL Editor lalu jalankan: NOTIFY pgrst, 'reload schema';";
+    } else {
+      _admState.adjLogsError = msg;
+    }
+    return [];
+  } finally {
+    _admState.adjLogsLoading = false;
+    if (shouldRender && _admState.activeStokSubTab === 'riwayat' && document.getElementById('section-kelola-stok')) {
+      renderKelolaStok();
+    }
+  }
+}
+function _admRenderRiwayatPenyesuaianHtml() {
+  if (_admState.adjLogsLoading && !_admState.adjLogs.length) {
+    return '<div class="modern-card p-10 text-center text-xs font-bold text-slate-500">Memuat riwayat penyesuaian stok...</div>';
+  }
+  if (_admState.adjLogsError) {
+    return [
+      '<div class="modern-card p-6 text-center space-y-2 border border-rose-200 bg-rose-50/50">',
+      `  <p class="text-xs font-bold text-rose-700">${_admEsc(_admState.adjLogsError)}</p>`,
+      '  <button type="button" onclick="fetchRiwayatPenyesuaian({ force: true })" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold"><i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i><span>Coba Lagi</span></button>',
+      '</div>'
+    ].join('\n');
+  }
+  const q = String(_admState.adjSearch || '').trim().toLowerCase();
+  const fMode = String(_admState.adjModeFilter || '').trim().toUpperCase();
+  const filtered = _admState.adjLogs.filter((l) => {
+    const mode = String(l.mode || '').toUpperCase();
+    if (fMode && mode !== fMode) return false;
+    if (q) {
+      const hay = `${l.nama_barang || ''} ${l.alasan || ''} ${l.petugas || ''} ${l.sumber || ''} ${mode}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const toolbarHtml = [
+    '<div class="modern-card p-3 flex flex-col sm:flex-row gap-2">',
+    '  <div class="relative flex-1 min-w-0">',
+    '    <i data-lucide="search" class="absolute left-3 top-2.5 w-4 h-4 text-slate-400"></i>',
+    `    <input type="text" id="adm-adj-search" value="${_admAttr(_admState.adjSearch)}" oninput="_admOnAdjSearch(this.value)" placeholder="Cari barang, alasan, petugas, sumber..." class="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs sm:text-sm outline-none focus:ring-2 focus:ring-teal-400">`,
+    '  </div>',
+    '  <select onchange="_admState.adjModeFilter = this.value; renderKelolaStok()" class="px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold outline-none">',
+    `    <option value="" ${fMode === '' ? 'selected' : ''}>Semua Mode</option>`,
+    `    <option value="SET_FISIK" ${fMode === 'SET_FISIK' ? 'selected' : ''}>SET_FISIK</option>`,
+    `    <option value="DELTA" ${fMode === 'DELTA' ? 'selected' : ''}>DELTA</option>`,
+    `    <option value="BACKFILL" ${fMode === 'BACKFILL' ? 'selected' : ''}>BACKFILL</option>`,
+    `    <option value="OVERFLOW_RETUR" ${fMode === 'OVERFLOW_RETUR' ? 'selected' : ''}>OVERFLOW_RETUR</option>`,
+    `    <option value="OVERFLOW_BATAL_BELI" ${fMode === 'OVERFLOW_BATAL_BELI' ? 'selected' : ''}>OVERFLOW_BATAL_BELI</option>`,
+    '  </select>',
+    '</div>'
+  ].join('\n');
+
+  if (!filtered.length) {
+    return toolbarHtml + '\n<div class="modern-card p-10 text-center text-xs font-medium text-slate-400">Belum ada riwayat penyesuaian stok sesuai filter.</div>';
+  }
+
+  const modeBadgeCls = (m) => {
+    if (m === 'SET_FISIK') return 'bg-teal-100 text-teal-800 border-teal-200';
+    if (m === 'DELTA') return 'bg-indigo-100 text-indigo-800 border-indigo-200';
+    if (m === 'BACKFILL') return 'bg-slate-100 text-slate-700 border-slate-200';
+    return 'bg-amber-100 text-amber-800 border-amber-200';
+  };
+
+  const rowsHtml = filtered.map((l) => {
+    const mode = String(l.mode || '').toUpperCase();
+    const delta = Number(l.penyesuaian_delta ?? 0);
+    const deltaCls = delta > 0
+      ? 'bg-emerald-100 text-emerald-800'
+      : (delta < 0 ? 'bg-rose-100 text-rose-800' : 'bg-slate-100 text-slate-600');
+    const deltaLabel = delta > 0 ? `Lebih ${_admFmtSignedQty(delta)}` : (delta < 0 ? `Kurang ${_admFmtSignedQty(delta)}` : '0');
+    return [
+      '<tr class="border-t border-slate-100 hover:bg-slate-50/80 align-top">',
+      `  <td class="px-3 py-2.5 text-[11px] font-mono text-slate-600 whitespace-nowrap">${_admEsc(_admFormatWaktuWita(l.created_at))}</td>`,
+      `  <td class="px-3 py-2.5 text-xs font-black text-slate-800 uppercase min-w-[180px]">${_admEsc(l.nama_barang || '-')}</td>`,
+      `  <td class="px-3 py-2.5 whitespace-nowrap"><span class="px-2 py-0.5 rounded-full border text-[9px] font-black ${modeBadgeCls(mode)}">${_admEsc(mode || '-')}</span></td>`,
+      `  <td class="px-3 py-2.5 whitespace-nowrap text-right"><span class="px-2 py-0.5 rounded-full font-mono text-[10px] font-black ${deltaCls}">${_admEsc(deltaLabel)}</span></td>`,
+      `  <td class="px-3 py-2.5 text-[11px] font-mono text-slate-700 whitespace-nowrap text-right">${_admEsc(_admFmtQty(l.sisa_sebelum))} \u2192 <b>${_admEsc(_admFmtQty(l.sisa_sesudah))}</b></td>`,
+      `  <td class="px-3 py-2.5 text-[11px] font-mono text-slate-500 whitespace-nowrap text-right">${_admEsc(_admFmtSignedQty(l.penyesuaian_sebelum))} \u2192 ${_admEsc(_admFmtSignedQty(l.penyesuaian_sesudah))}</td>`,
+      `  <td class="px-3 py-2.5 text-[11px] text-slate-700 min-w-[180px]">${_admEsc(l.alasan || '-')}</td>`,
+      `  <td class="px-3 py-2.5 text-[10px] text-slate-500 whitespace-nowrap"><p class="font-bold text-slate-700">${_admEsc(l.petugas || '-')}</p><p class="font-mono text-[9px] text-slate-400">${_admEsc(l.sumber || '-')}</p></td>`,
+      '</tr>'
+    ].join('\n');
+  }).join('\n');
+
+  const summaryHtml = `<p class="text-[11px] font-bold text-slate-500 px-1">Menampilkan ${filtered.length} dari ${_admState.adjLogs.length} catatan (maks. 500 terbaru, zona waktu WITA).</p>`;
+  const tableHtml = [
+    '<div class="modern-card overflow-hidden">',
+    '  <div class="overflow-x-auto custom-scrollbar">',
+    '    <table class="w-full text-left border-collapse">',
+    '      <thead class="bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold uppercase tracking-wider text-slate-500">',
+    '        <tr>',
+    '          <th class="px-3 py-2.5 whitespace-nowrap">Waktu (WITA)</th>',
+    '          <th class="px-3 py-2.5">Barang</th>',
+    '          <th class="px-3 py-2.5 whitespace-nowrap">Mode</th>',
+    '          <th class="px-3 py-2.5 text-right whitespace-nowrap">Selisih</th>',
+    '          <th class="px-3 py-2.5 text-right whitespace-nowrap">Sisa Stok</th>',
+    '          <th class="px-3 py-2.5 text-right whitespace-nowrap">Penyesuaian</th>',
+    '          <th class="px-3 py-2.5">Alasan</th>',
+    '          <th class="px-3 py-2.5 whitespace-nowrap">Petugas / Sumber</th>',
+    '        </tr>',
+    '      </thead>',
+    `      <tbody>${rowsHtml}</tbody>`,
+    '    </table>',
+    '  </div>',
+    '</div>'
+  ].join('\n');
+
+  return [toolbarHtml, summaryHtml, tableHtml].join('\n');
+}
+function _admBuildAdjSelectOptionsHtml(filterText = '', selectedKey = '') {
+  const q = String(filterText || '').trim().toLowerCase();
+  const rows = _admState.stokRows
+    .filter((r) => {
+      if (!q) return true;
+      const hay = `${_admGetStokNama(r)} ${r.kategori || ''}`.toLowerCase();
+      return hay.includes(q);
+    })
+    .sort((a, b) => _admGetStokNama(a).localeCompare(_admGetStokNama(b)));
+  const opts = ['<option value="">-- Pilih barang --</option>'];
+  rows.forEach((r) => {
+    const k = String(_admGetStokKey(r));
+    const nm = _admGetStokNama(r).toUpperCase();
+    const bd = _admGetRowBreakdown(r);
+    const sel = (String(selectedKey) !== '' && k === String(selectedKey)) ? ' selected' : '';
+    opts.push(`<option value="${_admAttr(k)}"${sel}>${_admEsc(nm)} (Sisa: ${_admEsc(_admFmtQty(bd.sisa))})</option>`);
+  });
+  return opts.join('\n');
+}
+function _admFilterAdjBarangSelect(filterVal) {
+  const sel = document.getElementById('adj-barang-select');
+  if (!sel) return;
+  const curKey = _admState.adjustStokRow ? String(_admGetStokKey(_admState.adjustStokRow)) : sel.value;
+  sel.innerHTML = _admBuildAdjSelectOptionsHtml(filterVal, curKey);
+}
+function _admSelectPenyesuaianBarang(keyId) {
+  const row = keyId ? (_admState.stokRows.find((r) => String(_admGetStokKey(r)) === String(keyId)) || null) : null;
+  _admState.adjustStokRow = row;
+  _admRenderAdjInfoBox();
+  _admCalcPenyesuaianLive();
+}
+function _admRenderAdjInfoBox() {
+  const box = document.getElementById('adj-info-box');
+  if (!box) return;
+  const row = _admState.adjustStokRow;
+  if (!row) {
+    box.innerHTML = '<p class="text-xs text-slate-400 text-center py-2">Pilih barang terlebih dahulu untuk melihat sisa stok sistem.</p>';
+    return;
+  }
+  const bd = _admGetRowBreakdown(row);
+  const kat = String(row.kategori || 'UMUM').trim().toUpperCase() || 'UMUM';
+  box.innerHTML = [
+    '<div class="flex items-start justify-between gap-3">',
+    '  <div class="min-w-0">',
+    `    <p class="text-xs font-black text-slate-800 uppercase leading-snug">${_admEsc(_admGetStokNama(row).toUpperCase())}</p>`,
+    `    <p class="text-[10px] font-bold text-indigo-600 uppercase mt-0.5">${_admEsc(kat)}</p>`,
+    '  </div>',
+    '  <div class="text-right shrink-0">',
+    '    <p class="text-[9px] font-extrabold uppercase text-slate-400">Sisa Stok Sistem</p>',
+    `    <p class="text-xl font-black font-mono text-slate-900 leading-tight">${_admEsc(_admFmtQty(bd.sisa))}</p>`,
+    '  </div>',
+    '</div>',
+    `<div class="mt-2 pt-2 border-t border-slate-200/80 text-[10px] font-mono text-slate-500 flex flex-wrap items-center justify-between gap-1">`,
+    `  <span>Masuk: <b>${_admEsc(_admFmtQty(bd.masuk))}</b> \u2022 Peny: <b>${_admEsc(_admFmtSignedQty(bd.penyesuaian))}</b> \u2022 Keluar: <b>${_admEsc(_admFmtQty(bd.keluar))}</b></span>`,
+    `  <span class="text-slate-400">= ${_admEsc(_admFmtQty(bd.sisa))}</span>`,
+    '</div>'
+  ].join('\n');
+}
+function _admSetAdjAlasanPreset(text) {
+  const el = document.getElementById('adj-alasan');
+  if (!el) return;
+  el.value = String(text || '');
+  el.focus();
+}
+function _admCalcPenyesuaianLive() {
+  const preview = document.getElementById('adj-calc-preview');
+  const btn = document.getElementById('btn-simpan-penyesuaian');
+  const input = document.getElementById('adj-stok-fisik');
+  if (!preview || !btn) return;
+  const resetBtn = (label = 'Simpan Penyesuaian') => {
+    btn.disabled = true;
+    btn.className = 'flex-1 py-2.5 rounded-xl bg-teal-600 text-white text-xs font-black disabled:opacity-45 disabled:cursor-not-allowed';
+    btn.textContent = label;
+  };
+  const row = _admState.adjustStokRow;
+  if (!row) {
+    preview.className = 'p-3 rounded-xl border border-slate-200 bg-slate-50 text-[11px] text-slate-500';
+    preview.innerHTML = 'Pilih barang dan masukkan <b>Sisa Stok Fisik Saat Ini</b> untuk menghitung selisih otomatis.';
+    resetBtn();
+    return;
+  }
+  const raw = String(input?.value ?? '').trim().replace(',', '.');
+  if (raw === '') {
+    preview.className = 'p-3 rounded-xl border border-dashed border-slate-300 bg-slate-50 text-[11px] text-slate-500';
+    preview.innerHTML = 'Ketik <b>Sisa Stok Fisik Saat Ini</b> di atas untuk melihat otomatis jumlah lebih / kurang.';
+    resetBtn();
+    return;
+  }
+  const fisik = Number(raw);
+  if (!Number.isFinite(fisik)) {
+    preview.className = 'p-3 rounded-xl border border-rose-200 bg-rose-50 text-[11px] font-bold text-rose-700';
+    preview.textContent = 'Nilai stok fisik tidak valid.';
+    resetBtn();
+    return;
+  }
+  if (fisik < 0) {
+    preview.className = 'p-3 rounded-xl border border-rose-200 bg-rose-50 text-[11px] font-bold text-rose-700';
+    preview.textContent = 'Sisa stok fisik tidak boleh bernilai negatif.';
+    resetBtn();
+    return;
+  }
+  const bd = _admGetRowBreakdown(row);
+  const selisih = _admRoundQty(fisik - bd.sisa);
+  const penyBaru = _admRoundQty(fisik - (bd.masuk - bd.keluar));
+  if (selisih === 0) {
+    preview.className = 'p-3 rounded-xl border border-slate-200 bg-slate-100 text-[11px] text-slate-600 space-y-1';
+    preview.innerHTML = '<p class="font-black text-slate-700">SESUAI (Selisih: 0)</p><p>Sisa stok fisik sama dengan sisa stok sistem. Tidak ada penyesuaian yang perlu disimpan.</p>';
+    btn.disabled = true;
+    btn.className = 'flex-1 py-2.5 rounded-xl bg-slate-400 text-white text-xs font-black disabled:opacity-60 disabled:cursor-not-allowed';
+    btn.textContent = 'Tidak Ada Selisih';
+    return;
+  }
+  if (selisih < 0) {
+    const abs = _admFmtQty(Math.abs(selisih));
+    preview.className = 'p-3 rounded-xl border border-rose-200 bg-rose-50 text-[11px] text-rose-900 space-y-1';
+    preview.innerHTML = [
+      '<div class="flex items-center justify-between gap-2">',
+      `  <span class="font-black text-rose-700">HASIL HITUNG: KURANG ${abs}</span>`,
+      `  <span class="px-2 py-0.5 rounded-full bg-rose-600 text-white font-mono text-[10px] font-black">${_admEsc(_admFmtSignedQty(selisih))}</span>`,
+      '</div>',
+      `<p class="font-mono text-[10px] text-rose-800">Sisa Stok: <b>${_admEsc(_admFmtQty(bd.sisa))}</b> \u2192 <b>${_admEsc(_admFmtQty(fisik))}</b></p>`,
+      `<p class="font-mono text-[10px] text-rose-700">Penyesuaian: ${_admEsc(_admFmtSignedQty(bd.penyesuaian))} \u2192 <b>${_admEsc(_admFmtSignedQty(penyBaru))}</b></p>`,
+      '<p class="text-[10px] text-rose-700/90">Akan dicatat otomatis ke tabel <b>stok_penyesuaian_log</b> saat disimpan.</p>'
+    ].join('\n');
+    btn.disabled = false;
+    btn.className = 'flex-1 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black shadow-sm';
+    btn.textContent = `Simpan Penyesuaian (${_admFmtSignedQty(selisih)})`;
+  } else {
+    const abs = _admFmtQty(selisih);
+    preview.className = 'p-3 rounded-xl border border-emerald-200 bg-emerald-50 text-[11px] text-emerald-900 space-y-1';
+    preview.innerHTML = [
+      '<div class="flex items-center justify-between gap-2">',
+      `  <span class="font-black text-emerald-700">HASIL HITUNG: LEBIH ${abs}</span>`,
+      `  <span class="px-2 py-0.5 rounded-full bg-emerald-600 text-white font-mono text-[10px] font-black">${_admEsc(_admFmtSignedQty(selisih))}</span>`,
+      '</div>',
+      `<p class="font-mono text-[10px] text-emerald-800">Sisa Stok: <b>${_admEsc(_admFmtQty(bd.sisa))}</b> \u2192 <b>${_admEsc(_admFmtQty(fisik))}</b></p>`,
+      `<p class="font-mono text-[10px] text-emerald-700">Penyesuaian: ${_admEsc(_admFmtSignedQty(bd.penyesuaian))} \u2192 <b>${_admEsc(_admFmtSignedQty(penyBaru))}</b></p>`,
+      '<p class="text-[10px] text-emerald-700/90">Akan dicatat otomatis ke tabel <b>stok_penyesuaian_log</b> saat disimpan.</p>'
+    ].join('\n');
+    btn.disabled = false;
+    btn.className = 'flex-1 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black shadow-sm';
+    btn.textContent = `Simpan Penyesuaian (${_admFmtSignedQty(selisih)})`;
+  }
+}
+function _admOpenPenyesuaianStok(keyId = null) {
+  if (!_admState.stokRows.length) {
+    _admToast('warning', 'Daftar stok belum dimuat.');
+    return;
+  }
+  const hasPreset = keyId !== null && keyId !== undefined && String(keyId) !== '';
+  const row = hasPreset ? (_admState.stokRows.find((r) => String(_admGetStokKey(r)) === String(keyId)) || null) : null;
+  _admState.editStokRow = null;
+  _admState.adjustStokRow = row;
+  _ensureAdminModalHost();
+  document.getElementById('adm-modal-title').innerHTML = '<i data-lucide="sliders-horizontal" class="w-4 h-4 text-teal-600"></i> Penyesuaian Stok';
+
+  const pickerHtml = hasPreset && row
+    ? ''
+    : [
+        '<div class="space-y-1.5">',
+        '  <label class="block text-[10px] font-extrabold uppercase text-slate-500">Pilih Barang <span class="text-rose-600">*</span></label>',
+        '  <input type="text" id="adj-barang-filter" oninput="_admFilterAdjBarangSelect(this.value)" placeholder="Ketik untuk saring nama barang..." class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs outline-none focus:ring-2 focus:ring-teal-500">',
+        `  <select id="adj-barang-select" onchange="_admSelectPenyesuaianBarang(this.value)" class="w-full px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-bold outline-none focus:ring-2 focus:ring-teal-500">${_admBuildAdjSelectOptionsHtml('', '')}</select>`,
+        '</div>'
+      ].join('\n');
+
+  const presetChips = ['Stok opname', 'Barang rusak/hilang', 'Selisih supplier', 'Salah input lama', 'Retur fisik'];
+  const chipsHtml = presetChips.map((lbl) => (
+    `<button type="button" onclick="_admSetAdjAlasanPreset('${_admJsArg(lbl)}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-teal-100 hover:text-teal-800 text-slate-600 text-[10px] font-bold transition-colors">${_admEsc(lbl)}</button>`
+  )).join('\n');
+
+  document.getElementById('adm-modal-body').innerHTML = [
+    pickerHtml,
+    '<div id="adj-info-box" class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200"></div>',
+    '<div class="space-y-1">',
+    '  <label for="adj-stok-fisik" class="block text-[10px] font-extrabold uppercase text-slate-500">Sisa Stok Fisik Saat Ini <span class="text-rose-600">*</span></label>',
+    '  <input type="number" id="adj-stok-fisik" step="any" min="0" inputmode="decimal" oninput="_admCalcPenyesuaianLive()" placeholder="Masukkan jumlah stok nyata saat ini..." class="w-full px-3.5 py-2.5 bg-white border-2 border-teal-300 rounded-xl text-base font-mono font-black text-slate-900 outline-none focus:ring-2 focus:ring-teal-500">',
+    '  <p class="text-[10px] text-slate-400">Sistem otomatis menghitung jumlah kurang (-) atau lebih (+) terhadap sisa stok sistem.</p>',
+    '</div>',
+    '<div id="adj-calc-preview"></div>',
+    '<div class="space-y-1.5">',
+    '  <label for="adj-alasan" class="block text-[10px] font-extrabold uppercase text-slate-500">Alasan Penyesuaian <span class="text-rose-600">*</span></label>',
+    `  <div class="flex flex-wrap gap-1">${chipsHtml}</div>`,
+    '  <input type="text" id="adj-alasan" placeholder="Contoh: Stok opname rak depan" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:ring-2 focus:ring-teal-500">',
+    '</div>',
+    '<div class="space-y-1">',
+    '  <label for="adj-petugas" class="block text-[10px] font-extrabold uppercase text-slate-500">Petugas (Opsional)</label>',
+    `  <input type="text" id="adj-petugas" value="${_admAttr(_admGetDefaultPetugas())}" placeholder="Nama petugas" class="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-medium outline-none focus:ring-2 focus:ring-teal-500">`,
+    '</div>'
+  ].join('\n');
+
+  document.getElementById('adm-modal-footer').innerHTML = [
+    '<button type="button" onclick="_admCloseModal()" class="px-4 py-2.5 rounded-xl bg-white border border-slate-200 text-slate-600 text-xs font-bold">Batal</button>',
+    '<button type="button" id="btn-simpan-penyesuaian" onclick="_admSavePenyesuaianStok()" disabled class="flex-1 py-2.5 rounded-xl bg-teal-600 text-white text-xs font-black disabled:opacity-45 disabled:cursor-not-allowed">Simpan Penyesuaian</button>'
+  ].join('\n');
+
+  _admRenderAdjInfoBox();
+  _admCalcPenyesuaianLive();
+  _admOpenModal();
+  setTimeout(() => {
+    const focusEl = row ? document.getElementById('adj-stok-fisik') : document.getElementById('adj-barang-filter');
+    if (focusEl) focusEl.focus();
+  }, 80);
+}
+async function _admSavePenyesuaianStok() {
+  if (_admState.isSaving || !supabaseClient) return false;
+  const row = _admState.adjustStokRow;
+  if (!row) { _admToast('warning', 'Pilih barang yang akan disesuaikan.'); return false; }
+
+  const rawFisik = String(document.getElementById('adj-stok-fisik')?.value ?? '').trim().replace(',', '.');
+  if (rawFisik === '') { _admToast('warning', 'Masukkan sisa stok fisik saat ini.'); return false; }
+  const fisik = Number(rawFisik);
+  if (!Number.isFinite(fisik) || fisik < 0) { _admToast('warning', 'Nilai sisa stok fisik tidak valid.'); return false; }
+
+  const alasan = String(document.getElementById('adj-alasan')?.value || '').trim();
+  if (!alasan) {
+    _admToast('warning', 'Alasan penyesuaian stok wajib diisi.');
+    const elAl = document.getElementById('adj-alasan');
+    if (elAl) elAl.focus();
+    return false;
+  }
+
+  const petugas = String(document.getElementById('adj-petugas')?.value || '').trim();
+  const hasId = row.id !== undefined && row.id !== null && String(row.id).trim() !== '';
+
+  _admState.isSaving = true;
+  if (typeof showLoading === 'function') showLoading('Menyimpan penyesuaian stok...');
+  try {
+    const { data, error } = await supabaseClient.rpc('sesuaikan_stok', {
+      p_stok_id: hasId ? row.id : null,
+      p_nama_barang: hasId ? null : _admGetStokNama(row),
+      p_mode: 'SET_FISIK',
+      p_nilai: fisik,
+      p_alasan: alasan,
+      p_petugas: petugas || null
+    });
+    if (error) throw error;
+    if (!data || data.success === false) {
+      throw new Error(data?.message || data?.error || 'Penyesuaian stok ditolak oleh server.');
+    }
+
+    if (petugas) {
+      _admState.adjPetugasLast = petugas;
+      try { localStorage.setItem('kasir_adj_petugas', petugas); } catch (_) {}
+    }
+
+    _admState.adjustStokRow = null;
+    _admCloseModal();
+
+    if (data.changed === false) {
+      _admToast('info', data.message || 'Tidak ada perubahan stok (nilai sudah sesuai).', 3500);
+    } else {
+      const dNum = Number(data.penyesuaian_delta ?? 0);
+      const jenis = dNum > 0 ? `Lebih ${_admFmtSignedQty(dNum)}` : `Kurang ${_admFmtSignedQty(dNum)}`;
+      _admToast('success', `${data.nama_barang}: ${jenis} (${_admFmtQty(data.sisa_sebelum)} -> ${_admFmtQty(data.sisa_sesudah)})`, 4500);
+    }
+
+    await fetchKelolaStok();
+    fetchRiwayatPenyesuaian({ force: true, render: _admState.activeStokSubTab === 'riwayat' }).catch(() => {});
+    if (typeof fetchMasterStock === 'function') fetchMasterStock({ silent: true }).catch(() => {});
+    return true;
+  } catch (err) {
+    const msg = String(err?.message || err || 'Gagal menyimpan penyesuaian stok.');
+    if (/sesuaikan_stok|schema cache|does not exist/i.test(msg)) {
+      _admToast('error', "RPC sesuaikan_stok belum tersedia. Jalankan migrasi SQL di Supabase lalu NOTIFY pgrst, 'reload schema';", 6000);
+    } else {
+      _admToast('error', msg, 4500);
+    }
+    return false;
+  } finally {
+    _admState.isSaving = false;
+    if (typeof hideLoading === 'function') hideLoading();
+  }
+}
+
 function _admOpenCascadeKategoriModal() {
   const categories = Array.from(new Set(
     _admState.stokRows.map((r) => String(r.kategori || 'UMUM').trim().toUpperCase()).filter(Boolean)
