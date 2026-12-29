@@ -1669,14 +1669,18 @@ function _rwDetectRowShippingKind(row) {
   }
 
   // Prioritas 4 (fallback tanpa RPC): deteksi resi, kurir reguler, atau tag order marketplace
-  if (resi) {
+  const rawResiVal = String(row?._no_resi || row?.no_resi || '').trim();
+  if (resi || rawResiVal) {
     return 'reguler_hemat_kargo';
   }
   if (/\b(REGULER|REGULAR|HEMAT|ECONOMY|EKONOMI|KARGO|CARGO|JTR|SICEPAT(?:\s*GOKIL)?|SPX\s*(?:HEMAT|STANDARD|EXPRESS)|JNT(?:\s*CARGO)?|J&T|ANTERAJA|ID\s*EXPRESS|FASTTRACK|NINJA)\b/.test(`${shipMeta} ${textBlob}`)) {
     return 'reguler_hemat_kargo';
   }
-  if (/\[(?:SHOPEE|TIKTOK|TOKOPEDIA|LAZADA|OTHER)(?:\s+MANUAL)?\]\s*(?:PESANAN|RESI)\s+[A-Z0-9-]{4,}/.test(`${ket} ${pel}`)) {
+  if (/\[(?:SHOPEE|TIKTOK|TOKOPEDIA|LAZADA|OTHER)(?:\s+MANUAL)?\]\s*RESI\s+[A-Z0-9-]{4,}/.test(`${ket} ${pel}`)) {
     return 'reguler_hemat_kargo';
+  }
+  if (/\[(?:SHOPEE|TIKTOK|TOKOPEDIA|LAZADA|OTHER)(?:\s+MANUAL)?\]\s*PESANAN\s+[A-Z0-9-]{4,}/.test(`${ket} ${pel}`)) {
+    return 'instant_sameday';
   }
 
   return 'offline';
@@ -4690,6 +4694,7 @@ async function loadMoreRiwayatTransactions(batchSize = 1000) {
       p_toko_kode:    pToko,
       p_show_deleted: Boolean(_riwayatState.showDeleted),
       p_only_revisi:  Boolean(_riwayatState.onlyRevisi),
+      p_shipping:     ((v) => (!v || v === 'semua' || v === 'all') ? null : v)(String(_riwayatState.shippingFilter || '').trim().toLowerCase()),
       p_limit:        limit,
       p_offset:       offset
     });
